@@ -236,6 +236,19 @@ builtin_sources += $(qmi_sources) \
 
 builtin_modules += gobi
 builtin_sources += plugins/gobi.c
+
+builtin_modules += qtimodem
+builtin_sources += drivers/qtimodem/qtimodem.h \
+                        drivers/qtimodem/qtimodem.c \
+                        drivers/qtimodem/radio-settings.c \
+                        drivers/qtimodem/network-registration.c \
+                        drivers/qtimodem/gprs-context.c \
+                        drivers/qtimodem/gprs.c \
+                        drivers/qtimodem/sim.c
+
+builtin_modules += qti
+builtin_sources += plugins/qti.c
+
 endif
 
 if ATMODEM
@@ -402,7 +415,6 @@ builtin_sources += drivers/cdmamodem/cdmamodem.h \
 			drivers/cdmamodem/devinfo.c \
 			drivers/cdmamodem/connman.c
 endif
-
 builtin_modules += g1
 builtin_sources += plugins/g1.c
 
