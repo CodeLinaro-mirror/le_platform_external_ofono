@@ -57,11 +57,33 @@ struct qti_data
     mmclient_nad_status_t   nad_status;
     struct ofono_netreg     *netreg;
     struct ofono_sim        *sim;
-    int             nad_status_retries;
-    mmclient_sys_cb_info_t   cb_info;
-    ofono_bool_t          ofono_online;
+    int nad_handle_retries;
+    int nad_status_retries;
+    mmclient_sys_cb_info_t cb_info;
+    ofono_bool_t ofono_online;
 };
 
+#define QTI_SUCCESS 0
+#define QTI_FAILURE -1
+
+typedef gboolean (*qti_retry_cb) (int result, gpointer user_data);
+
+struct qti_retry_data {
+
+    int *retries;
+    int  maxRetries;
+    int  timeout;
+    char name[255];
+    qti_retry_cb cb;
+    GSourceFunc  func;
+    gpointer     data;
+
+    void* user_cb;
+    void* user_data;
+};
+
+extern gboolean qti_retry_method(gpointer data);
+extern gboolean qti_retry_method_invoke(struct qti_retry_data* retry_data);
 
 typedef void (*qti_nw_reg_properties_change_cb)(struct ofono_netreg *netreg,
                 mmclient_nw_reg_properties_t* const nw_reg_propertie, void *data);

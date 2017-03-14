@@ -65,7 +65,8 @@
 #define PATH_NAD_0  "NAD_0"
 #define PATH_NAD_1  "NAD_1"
 #define PATH_NAD_2  "NAD_2"
-#define MMCLIB_PATH "libmdmmgr_client.so"
+//#define MMCLIB_PATH "libmdmmgr_client.so"
+#define MMCLIB_PATH "libmdmmgr_client.so.0"
 
 #define QTI_MMCLIENT_RETRY_S 10
 
@@ -131,6 +132,44 @@ void* get_func_mmclient(char* name)
 {
     return g_hash_table_lookup(mmclient_func_name_hash, name);
 }
+
+gboolean qti_retry_method(gpointer user_data)
+{
+    struct qti_retry_data *retry_data = (struct qti_retry_data *)user_data;
+
+    ofono_info("[%s]: try (%d)...", retry_data->name, *(retry_data->retries));
+
+    if ( (*(retry_data->retries)) ++ < retry_data->maxRetries) {
+        if (retry_data->func(retry_data->data) == FALSE) {
+            DBG("[%s]: need to retry", retry_data->name);
+            return TRUE;
+        }
+        else {
+            DBG("[%s]: success", retry_data->name);
+            retry_data->cb(QTI_SUCCESS, user_data);
+            return FALSE;
+        }
+    }
+    else {
+        ofono_error("[%s]: failed", retry_data->name);
+        retry_data->cb(QTI_FAILURE, user_data);
+        return FALSE;
+    }
+}
+
+gboolean qti_retry_method_invoke(struct qti_retry_data* retry_data)
+{
+    *(retry_data->retries) = 0;
+
+    if (retry_data->func(retry_data->data) == FALSE) {
+        g_timeout_add_seconds(retry_data->timeout,
+        qti_retry_method, retry_data);
+        return FALSE;
+    }
+    retry_data->cb(QTI_SUCCESS, retry_data);
+    return TRUE;
+}
+
 
 void qti_mmclient_sys_cb_func_t(mmclient_sys_ind_info_t *info, void* user_data)
 {
@@ -218,12 +257,12 @@ static int qti_get_nad_handle_status(struct ofono_modem *modem, mmclient_nad_ins
     mmclient_nad_hndl_t handle;
     mmclient_status_t status;
     mmclient_nad_status_t nad_status;
-    DBG("[%s] get nad status", path);
+    DBG("[%s] %s", path, __func__);
 
     handle = MMCLIENT_FUNC_INVOKE(qti_mmclient_get_nad_handle,
                                   MMCLIENT_GET_NAD_HANDLE)(inst, cb_info);
     if (handle == NULL) {
-        ofono_error("[%s] qti_get_nad_status: can not get nad handle for instance: %d ", path, inst);
+        ofono_error("[%s] %s: can not get nad handle for instance: %d ", path, __func__, inst);
         return -1;
     } else {
         DBG("[%s] get nad handle %p for instance: %d", path, handle, inst);
@@ -254,6 +293,33 @@ static int qti_get_nad_handle_status(struct ofono_modem *modem, mmclient_nad_ins
     return 0;
 }
 
+
+static gboolean qti_get_nad_handle_status_retry(gpointer user_data)
+{
+    struct ofono_modem *modem = (struct ofono_modem *) user_data;
+    struct qti_data *data = ofono_modem_get_data(modem);
+    const char *path = ofono_modem_get_string(modem, "Path");
+    int retval;
+
+    ofono_info("[%s] Trying to get nad handler(%d)...", path, data->nad_handle_retries);
+
+    if (data->nad_handle_retries++ < MAX_NAD_HANDLE_RETRIES) {
+        retval = qti_get_nad_handle_status(modem, data->nad_inst, data, &(data->cb_info));
+        if (retval < 0) {
+            return TRUE;
+        }
+        else {
+            DBG("[%s] set powered on", path);
+            ofono_modem_set_powered(modem, TRUE);
+        }
+    } else {
+        ofono_error("[%s] %s: can not get nad handle for instance: %d ", path, __func__, data->nad_inst);
+    }
+
+    return FALSE;
+}
+
+
 static int qti_modem_enable(struct ofono_modem *modem)
 {
     struct qti_data *data = ofono_modem_get_data(modem);
@@ -273,24 +339,18 @@ static int qti_modem_enable(struct ofono_modem *modem)
     } else if (g_strcmp0(PATH_NAD_2, path) == 0) {
         data->nad_inst = MMCLIENT_NAD_INSTANCE_2;
     } else {
-        ofono_error("qti_modem_enable: Inavlid path(%s). Can not find NAD instance", path);
+        ofono_error("qti_modem_enable: Invalid path(%s). Can not find NAD instance", path);
         return -1;
     }
     DBG("[%s] instance %d", path, data->nad_inst);
 
-    for (nad_handle_retries = 0; nad_handle_retries < MAX_NAD_HANDLE_RETRIES; nad_handle_retries ++) {
-        retval = qti_get_nad_handle_status(modem, data->nad_inst, data, &(data->cb_info));
-        DBG("[%s] get nad handler status return %d. try: %d", path, retval, nad_handle_retries);
-
-        if (retval == 0) {
-            return retval;
-        }
-
-        g_usleep (NAD_HANDLE_RETRY_TIME_S * G_USEC_PER_SEC);
+    retval = qti_get_nad_handle_status(modem, data->nad_inst, data, &(data->cb_info));
+    if (retval < 0) {
+        g_timeout_add_seconds(NAD_HANDLE_RETRY_TIME_S,
+               qti_get_nad_handle_status_retry, modem);
+        return -EINPROGRESS;
     }
-
-    ofono_error("[%s] %s: can not get nad handle for instance: %d ", path, __func__, data->nad_inst);
-    return -1;
+    return 0;
 }
 
 static int qti_modem_disable(struct ofono_modem *modem)
@@ -358,7 +418,7 @@ static mmclient_status_t qti_get_nad_status(struct ofono_modem *modem)
     mmclient_status_t status;
 
     status = MMCLIENT_FUNC_INVOKE(qti_mmclient_get_nad_status, MMCLIENT_GET_NAD_STATUS)(
-            qti_data->nad_handle, &(qti_data->nad_status));
+                  qti_data->nad_handle, &(qti_data->nad_status));
     if (status == MMCLIENT_SUCCESS) {
         DBG("[%s] successfully mmclient_get_nad_status. status: %d", path, qti_data->nad_status);
     }
@@ -378,7 +438,7 @@ static gboolean qti_get_nad_status_retry(gpointer user_data)
     const char *path = ofono_modem_get_string(modem, "Path");
     ofono_modem_online_cb_t cb = cbd->cb;
 
-    DBG("[%s] trying to get nad status", path);
+    DBG("[%s] trying to get nad status: retry(%d)", path, qti_data->nad_status_retries);
 
     if (qti_data->nad_status_retries ++ < MAX_NAD_STATUS_RETRIES) {
         if (qti_get_nad_status(modem) == MMCLIENT_FAILURE) {
@@ -412,15 +472,13 @@ static void qti_modem_set_online(struct ofono_modem *modem, ofono_bool_t online,
     data->ofono_online = online;
 
     status = qti_get_nad_status(modem);
-    if (status == MMCLIENT_SUCCESS)
-    {
+    if (status == MMCLIENT_SUCCESS) {
         qti_process_nad_status(cbd);
         g_free(cbd);
     }
-    else
-    {
+    else {
         g_timeout_add_seconds(NAD_STATUS_RETRY_TIME_S,
-                qti_get_nad_status_retry, cbd);
+        qti_get_nad_status_retry, cbd);
     }
 }
 
@@ -494,6 +552,7 @@ static int qti_mmclient_lib_init()
     int retVal;
     mmclient_status_t status;
     // load the handles of the mmclient functions
+    ofono_info("%s: mmclient initialized: %s", __func__, MMCLIB_PATH);
     retVal = qti_get_mmclient_func_list(MMCLIB_PATH);
     if (retVal != 0) {
         ofono_error("qti_mmclient_lib_init: mmclient library loading error");
@@ -530,6 +589,7 @@ static int create_modem(const char *type, int nad)
 
     ofono_modem_set_string(modem, "Path", dev_name);
     ofono_modem_set_integer(modem, "Registered", 0);
+    ofono_modem_set_boolean(modem, "AlwaysOnline", TRUE);
 
     // This causes driver->probe() to be called...
     retval = ofono_modem_register(modem);
@@ -564,14 +624,14 @@ static int qti_modem_init(void)
     // register the driver
     retval = ofono_modem_driver_register(&qti_driver);
     if (retval != 0) {
-        ofono_error("qti_modem_init: ofono_modem_driver_register returned: %d", retval);
+        ofono_error("%s: ofono_modem_driver_register returned: %d", __func__, retval);
         return retval;
     }
 
     // init mmclient
     retval = qti_mmclient_lib_init();
     if (retval != 0) {
-        ofono_error("qti_modem_init: can not initialize mmclient");
+        ofono_error("%s: can not initialize mmclient", __func__);
         return retval;
     }
 
@@ -580,7 +640,7 @@ static int qti_modem_init(void)
         status = MMCLIENT_FUNC_INVOKE(qti_mmclient_get_num_nad_instances,
                          MMCLIENT_GET_NUM_NAD_INSTANCES)(&num_nads);
         if(status == MMCLIENT_FAILURE) {
-            ofono_error("Can not invoke mmclient_get_num_nad_instances");
+            ofono_error("%s: Can not invoke mmclient_get_num_nad_instances", __func__);
             g_usleep (QTI_MMCLIENT_RETRY_S * G_USEC_PER_SEC);
         }
         else {
@@ -588,7 +648,7 @@ static int qti_modem_init(void)
         }
     }
 
-    ofono_info("qti_modem_init: num_nads=%d", num_nads);
+    ofono_info("%s: num_nads=%d", __func__, num_nads);
 
     // create modem
     for (nad = 0; nad < num_nads; nad ++) {

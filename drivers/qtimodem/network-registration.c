@@ -85,6 +85,12 @@ static void qti_mmclient_nw_reg_ind_cb_fn_t(mmclient_nw_reg_properties_t *nw_reg
     }
     netreg = user_data;
     data = ofono_netreg_get_data(netreg);
+
+    if (data == NULL) {
+        ofono_info("[%s] invalid nw_reg_properties callback. network-registration data is NULL ",  __func__);
+        return;
+    }
+
     DBG("[%s] %s %p", data->modemPath, __func__, user_data);
     if (nw_reg_properties == NULL) {
         ofono_error("[%s] [%s] NULL nw_reg_properties callback ", data->modemPath, __func__);
@@ -236,25 +242,36 @@ static void qti_current_operator(struct ofono_netreg *netreg, ofono_netreg_opera
     g_free(operator);
 }
 
+#define MAX_GET_OPERATOR_RETRIES 3
+#define GET_OPERATOR_RETRY_TIME_S 15
+
+
 int qti_get_operator(struct ofono_netreg *netreg, char* operator_name, size_t size)
 {
     struct netreg_data *data = ofono_netreg_get_data(netreg);
     mmclient_status_t status;
     mmclient_nw_reg_properties_t reg_properties;
+    int retry;
     DBG("[%s] %s", data->modemPath, __func__);
-    if (data->nw_reg_properties_valid) {
+    if ((data->nw_reg_properties_valid) && (strlen(data->nw_reg_properties.operator_name) > 0)) {
         DBG("[%s] %s retrieve operator from local cache: %s",data->modemPath, __func__, data->nw_reg_properties.operator_name);
         strncpy(operator_name, data->nw_reg_properties.operator_name, size);
         return 0;
     }
-    status = MMCLIENT_FUNC_INVOKE(qti_mmclient_nw_reg_get_operator,
+
+    for (retry = 0; retry < MAX_GET_OPERATOR_RETRIES; retry ++) {
+        status = MMCLIENT_FUNC_INVOKE(qti_mmclient_nw_reg_get_operator,
                 MMCLIENT_NW_REG_GET_OPERATOR)(data->reg_handle,&(reg_properties));
-    if (status != MMCLIENT_SUCCESS) {
-        ofono_error("[%s] %s: failed to invoke mmclient_nw_reg_get_operator", data->modemPath, __func__);
-        return -1;
+        if ((status == MMCLIENT_SUCCESS) && (strlen(reg_properties.operator_name) > 0)) {
+            DBG("[%s] %s retrieve operator from MM: %s", data->modemPath, __func__, operator_name);
+            strncpy(operator_name, reg_properties.operator_name, size);
+            return 0;
+        }
+        DBG("[%s] %s failed to retrieve operator from MM: try(%d)", data->modemPath, __func__, retry);
+        g_usleep (GET_OPERATOR_RETRY_TIME_S * G_USEC_PER_SEC);
     }
-    strncpy(operator_name, reg_properties.operator_name, size);
-    DBG("[%s] %s retrieve operator from MM: %s", data->modemPath, __func__, operator_name);
+    operator_name[0] = '\0';
+    ofono_error("[%s] %s: failed to invoke mmclient_nw_reg_get_operator", data->modemPath, __func__);
     return 0;
 }
 
