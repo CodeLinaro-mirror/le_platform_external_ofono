@@ -49,87 +49,37 @@
 #include "qtimodem.h"
 #include "src/common.h"
 
-struct netreg_data {
-    mmclient_nad_hndl_t nad_handle;
-    mmclient_nw_reg_hndl_t reg_handle;
-    struct ofono_watchlist *nw_reg_properties_watches;
-    mmclient_nw_reg_properties_t nw_reg_properties;
-    gboolean nw_reg_properties_valid;
-    ofono_netreg_status_cb_t  netreg_status_cb;
-    int current_rat;
-    const char *modemPath;
+#define MAX_GET_NW_REG_PROPERTIES_RETRIES 5
+#define GET_NW_REG_PROPERTIES_RETRY_TIME_S 10
+
+struct netreg_info
+{
+    int nwstatus;
+    int tech;
+    int lac;
+    int ci;
+    int strength;
+    char mcc[MMCLIENT_MCC_LEN + 1];
+    char mnc[MMCLIENT_MNC_LEN + 1];
+    char operator_name[MMCLIENT_OPERATOR_NAME_LEN + 1];
+
+    mmclient_nw_reg_validity_mask_t validity_mask;
 };
 
-static void nw_reg_properties_watch_cb(gpointer data, gpointer user_data)
+struct netreg_data {
+    mmclient_nw_reg_hndl_t reg_handle;
+    struct netreg_info netreg_info;
+    const char *modemPath;
+
+    int nw_reg_get_properties_retries;
+};
+
+static void init_netreg_info(struct netreg_info* data)
 {
-    struct ofono_watchlist_item *item = data;
-    struct ofono_netreg *netreg = user_data;
-    struct netreg_data *netreg_data = ofono_netreg_get_data(netreg);
-    if (item->notify) {
-        ((qti_nw_reg_properties_change_cb) item->notify)(netreg,
-            &(netreg_data->nw_reg_properties), item->notify_data);
-    }
-}
-
-static void qti_mmclient_nw_reg_ind_cb_fn_t(mmclient_nw_reg_properties_t *nw_reg_properties, void * user_data)
-{
-    struct ofono_netreg *netreg;
-    struct netreg_data *data;
-    if (nw_reg_properties == NULL) {
-        ofono_error("[%s] invalid nw_reg_properties callback. nw_reg_properties is NULL ",  __func__);
-        return;
-    }
-    if (user_data == NULL) {
-        ofono_error("[%s] invalid nw_reg_properties callback. user_data is NULL ",  __func__);
-        return;
-    }
-    netreg = user_data;
-    data = ofono_netreg_get_data(netreg);
-
-    if (data == NULL) {
-        ofono_info("[%s] invalid nw_reg_properties callback. network-registration data is NULL ",  __func__);
-        return;
-    }
-
-    DBG("[%s] %s %p", data->modemPath, __func__, user_data);
-    if (nw_reg_properties == NULL) {
-        ofono_error("[%s] [%s] NULL nw_reg_properties callback ", data->modemPath, __func__);
-        return;
-    }
-    memcpy(&(data->nw_reg_properties), nw_reg_properties, sizeof(data->nw_reg_properties));
-    data->nw_reg_properties_valid = 1;
-    if (data->nw_reg_properties_watches->items)
-        g_slist_foreach(data->nw_reg_properties_watches->items, nw_reg_properties_watch_cb, netreg);
-
-}
-
-ofono_bool_t qti_mmclient_nw_reg_properties_add_watch(struct ofono_netreg *netreg, unsigned int *id,
-                    qti_nw_reg_properties_change_cb cb, void *data,
-                    ofono_destroy_func destroy)
-{
-    struct netreg_data *netreg_data = ofono_netreg_get_data(netreg);
-    struct ofono_watchlist_item *item;
-    unsigned int watch_id;
-    DBG("[%s] %s", netreg_data->modemPath, __func__);
-    if (netreg == NULL)
-        return 0;
-    item = g_new0(struct ofono_watchlist_item, 1);
-    item->notify = cb;
-    item->destroy = destroy;
-    item->notify_data = data;
-    watch_id = __ofono_watchlist_add_item(netreg_data->nw_reg_properties_watches, item);
-    DBG("[%s] %s watch_id %d", netreg_data->modemPath, __func__, watch_id);
-    if (watch_id == 0) {
-        return FALSE;
-    }
-    *id = watch_id;
-    return TRUE;
-}
-
-void qti_mmclient_nw_reg_properties_remove_watch(struct ofono_netreg *netreg, unsigned int *id)
-{
-    struct netreg_data *netreg_data = ofono_netreg_get_data(netreg);
-    __ofono_watchlist_remove_item(netreg_data->nw_reg_properties_watches, *id);
+    data->validity_mask = 0;
+    data->tech = -1;
+    data->lac = -1;
+    data->ci = -1;
 }
 
 static int to_ofono_tech(int technology)
@@ -149,7 +99,7 @@ static int to_ofono_tech(int technology)
     return -1;
 }
 
-int to_ofono_status(int status)
+static int to_ofono_status(int status)
 {
     switch (status) {
     case MMCLIENT_NW_REG_STATUS_UNREGISTERED :
@@ -166,226 +116,6 @@ int to_ofono_status(int status)
         return NETWORK_REGISTRATION_STATUS_UNKNOWN;
     }
     return -1;
-}
-
-static void qti_registration_status(struct ofono_netreg *netreg,
-                ofono_netreg_status_cb_t cb, void *user_data)
-{
-    struct netreg_data *data = ofono_netreg_get_data(netreg);
-    mmclient_nw_reg_properties_t reg_properties;
-    mmclient_status_t status;
-    int nwstatus = NETWORK_REGISTRATION_STATUS_REGISTERED;
-    int lac = -1;
-    int ci = -1;
-    int tech = ACCESS_TECHNOLOGY_EUTRAN;
-    DBG("[%s] %s", data->modemPath, __func__);
-    if (data->nw_reg_properties_valid) {
-        if (data->nw_reg_properties.status != MMCLIENT_NW_REG_STATUS_UNKNOWN) {
-            DBG("[%s] %s The earlier update from Modem Manager can be used. nw_reg_properties.status %d",
-                    data->modemPath, __func__, data->nw_reg_properties.status);
-            lac = data->nw_reg_properties.lac;
-            ci = data->nw_reg_properties.cell_id;
-            tech = to_ofono_tech(data->nw_reg_properties.technology);
-            nwstatus = to_ofono_status(data->nw_reg_properties.status);
-            DBG("[%s] lac %d ci %d ofono status %d ofono tech %d", data->modemPath, lac, ci, nwstatus, tech);
-            CALLBACK_WITH_SUCCESS(cb, nwstatus, lac, ci, tech, user_data);
-            return;
-        } else {
-            DBG("[%s] %s The earlier update from Modem Manager can not be used since nw_reg_properties.status is unknown", data->modemPath, __func__);
-        }
-    }
-    status = mmclient_nw_reg_get_operator(data->reg_handle,&(reg_properties));
-    if (status != MMCLIENT_SUCCESS) {
-        ofono_error("[%s] %s: failed to invoke mmclient_nw_reg_get_operator", data->modemPath, __func__);
-        CALLBACK_WITH_FAILURE(cb, -1, -1, -1, -1, user_data);
-        return;
-    }
-    DBG("[%s] MMClient lac %d ci %d mm status %d mm tech %d", data->modemPath, reg_properties.lac,
-                reg_properties.cell_id, reg_properties.status, reg_properties.technology);
-
-    lac = reg_properties.lac;
-    ci = reg_properties.cell_id;
-    tech = to_ofono_tech(reg_properties.technology);
-    nwstatus = to_ofono_status(reg_properties.status);
-    DBG("[%s] lac %d ci %d ofono status %d ofono tech %d", data->modemPath, lac, ci, nwstatus, tech);
-    CALLBACK_WITH_SUCCESS(cb, nwstatus, lac, ci, tech, user_data);
-}
-
-static void qti_current_operator(struct ofono_netreg *netreg, ofono_netreg_operator_cb_t cb, void *user_data)
-{
-    struct netreg_data *data = ofono_netreg_get_data(netreg);
-    struct ofono_network_operator *operator = g_try_new0(struct ofono_network_operator, 1);
-    mmclient_nw_reg_properties_t reg_properties;
-    mmclient_status_t status;
-    DBG("[%s] %s", data->modemPath, __func__);
-    status = mmclient_nw_reg_get_operator(data->reg_handle,&(reg_properties));
-    if (status != MMCLIENT_SUCCESS) {
-        ofono_error("[%s] %s: failed to invoke mmclient_nw_reg_get_operator", data->modemPath, __func__);
-        CALLBACK_WITH_FAILURE(cb, NULL, user_data);
-        return;
-    }
-    strncpy(operator->name, reg_properties.operator_name,  MMCLIENT_OPERATOR_NAME_LEN);
-    strncpy(operator->mcc, reg_properties.mcc, MMCLIENT_MCC_LEN);
-    strncpy(operator->mnc, reg_properties.mnc, MMCLIENT_MNC_LEN);
-    DBG("[%s] MMClient lac %d ci %d mm status %d mm tech %d", data->modemPath, reg_properties.lac,
-                reg_properties.cell_id, reg_properties.status, reg_properties.technology);
-
-    operator->tech = to_ofono_tech(reg_properties.technology);
-    operator->status = to_ofono_status(reg_properties.status);
-
-    DBG("[%s] %s name: %s mcc: %s mnc: %s ofono status %d ofono tech %d",
-                data->modemPath, __func__, operator->name,
-                operator->mcc, operator->mnc, operator->status, operator->tech);
-    CALLBACK_WITH_SUCCESS(cb, operator, user_data);
-    g_free(operator);
-}
-
-#define MAX_GET_OPERATOR_RETRIES 3
-#define GET_OPERATOR_RETRY_TIME_S 15
-
-
-int qti_get_operator(struct ofono_netreg *netreg, char* operator_name, size_t size)
-{
-    struct netreg_data *data = ofono_netreg_get_data(netreg);
-    mmclient_status_t status;
-    mmclient_nw_reg_properties_t reg_properties;
-    int retry;
-    DBG("[%s] %s", data->modemPath, __func__);
-    if ((data->nw_reg_properties_valid) && (strlen(data->nw_reg_properties.operator_name) > 0)) {
-        DBG("[%s] %s retrieve operator from local cache: %s",data->modemPath, __func__, data->nw_reg_properties.operator_name);
-        strncpy(operator_name, data->nw_reg_properties.operator_name, size);
-        return 0;
-    }
-
-    for (retry = 0; retry < MAX_GET_OPERATOR_RETRIES; retry ++) {
-        status = mmclient_nw_reg_get_operator(data->reg_handle,&(reg_properties));
-        if ((status == MMCLIENT_SUCCESS) && (strlen(reg_properties.operator_name) > 0)) {
-            DBG("[%s] %s retrieve operator from MM: %s", data->modemPath, __func__, operator_name);
-            strncpy(operator_name, reg_properties.operator_name, size);
-            return 0;
-        }
-        DBG("[%s] %s failed to retrieve operator from MM: try(%d)", data->modemPath, __func__, retry);
-        g_usleep (GET_OPERATOR_RETRY_TIME_S * G_USEC_PER_SEC);
-    }
-    operator_name[0] = '\0';
-    ofono_error("[%s] %s: failed to invoke mmclient_nw_reg_get_operator", data->modemPath, __func__);
-    return 0;
-}
-
-
-static void qti_list_operators(struct ofono_netreg *netreg,\
-            ofono_netreg_operator_list_cb_t cb, void *user_data)
-{
-    struct netreg_data *data = ofono_netreg_get_data(netreg);
-    size_t  *num_operators;
-    int i;
-    mmclient_status_t status;
-    mmclient_nw_reg_properties_t  *reg_properties_array;
-    DBG("[%s] %s", data->modemPath, __func__);
-    status = mmclient_nw_reg_scan_operators(data->reg_handle, reg_properties_array, num_operators);
-    DBG("found %d operators", *num_operators);
-    if (status == MMCLIENT_SUCCESS) {
-        struct ofono_network_operator *list = g_try_new0(struct ofono_network_operator, *num_operators);
-        if (!list) {
-            CALLBACK_WITH_FAILURE(cb, 0, NULL, user_data);
-            return;
-        }
-
-    for ( i = 0; i < *num_operators; i++) {
-        strncpy(list[i].name, reg_properties_array[i].operator_name, MMCLIENT_OPERATOR_NAME_LEN);
-        strncpy(list[i].mcc, reg_properties_array[i].mcc, MMCLIENT_MCC_LEN);
-        strncpy(list[i].mnc, reg_properties_array[i].mnc, MMCLIENT_MNC_LEN);
-        switch(reg_properties_array[i].status) {
-        case  MMCLIENT_NW_REG_STATUS_ROAMING:
-            list[i].status = 5;
-            break;
-        case  MMCLIENT_NW_REG_STATUS_SEARCHING:
-            list[i].status = 2;
-            break;
-        case  MMCLIENT_NW_REG_STATUS_DENIED:
-            list[i].status = 3;
-            break;
-        case MMCLIENT_NW_REG_STATUS_UNKNOWN:
-            list[i].status = 4;
-            break;
-        case MMCLIENT_NW_REG_STATUS_REGISTERED:
-            list[i].status = 1;
-            break;
-        default:
-            list[i].status = 0;
-            break;
-        }
-
-        switch( reg_properties_array[i].technology) {
-        case 0: /* GSM */
-            list[i].tech = ACCESS_TECHNOLOGY_GSM;
-            break;
-        case 1: /* EDGE */
-            list[i].tech = ACCESS_TECHNOLOGY_GSM_EGPRS;
-            break;
-        case 2: /* UMTS */
-            list[i].tech = ACCESS_TECHNOLOGY_UTRAN;
-            break;
-        case 3: /* HSPA */
-            list[i].tech = ACCESS_TECHNOLOGY_UTRAN_HSDPA_HSUPA;
-            break;
-        case 4: /* LTE */
-            list[i].tech = ACCESS_TECHNOLOGY_EUTRAN;
-            break;
-        }
-        DBG("%s (%s:%s) status %d", list[i].name,
-                list[i].mcc, list[i].mnc, list[i].status);
-    }
-
-    CALLBACK_WITH_SUCCESS(cb, *num_operators, list, user_data);
-    g_free(list);
-    } else {
-
-        CALLBACK_WITH_FAILURE(cb, 0, NULL, user_data);
-        }
-    g_free(reg_properties_array);
-}
-
-static void qti_register_auto(struct ofono_netreg *netreg,
-                ofono_netreg_register_cb_t cb, void *user_data)
-{
-    struct netreg_data *data = ofono_netreg_get_data(netreg);
-    mmclient_status_t status;
-    mmclient_nw_reg_register_network_info_t  *network_info;
-    DBG("[%s] %s", data->modemPath, __func__);
-    network_info = g_new0(mmclient_nw_reg_register_network_info_t, 1);
-    network_info->system_sel_pref = MMCLIENT_NW_REG_SEL_PREF_AUTO;
-    strncpy(network_info->mcc, data->nw_reg_properties.mcc, MMCLIENT_MCC_LEN);
-    strncpy(network_info->mnc, data->nw_reg_properties.mnc, MMCLIENT_MNC_LEN);
-    status = mmclient_nw_reg_register_network(data->reg_handle, network_info);
-    if (status == MMCLIENT_SUCCESS)
-        CALLBACK_WITH_SUCCESS(cb, user_data);
-    else
-        CALLBACK_WITH_FAILURE(cb, user_data);
-
-        g_free(network_info);
-}
-
-static void qti_register_manual(struct ofono_netreg *netreg,
-                const char *mcc, const char *mnc,
-                ofono_netreg_register_cb_t cb, void *user_data)
-{
-    struct netreg_data *data = ofono_netreg_get_data(netreg);
-    mmclient_status_t status;
-    mmclient_nw_reg_register_network_info_t  *network_info;
-    DBG("[%s] %s", data->modemPath, __func__);
-    network_info = g_new0(mmclient_nw_reg_register_network_info_t, 1);
-    network_info->system_sel_pref = MMCLIENT_NW_REG_SEL_PREF_MANUAL;
-    strncpy(network_info->mcc, data->nw_reg_properties.mcc, MMCLIENT_MCC_LEN);
-    strncpy(network_info->mnc, data->nw_reg_properties.mnc, MMCLIENT_MNC_LEN);
-
-    status = mmclient_nw_reg_register_network(data->reg_handle, network_info);
-    if (status == MMCLIENT_SUCCESS)
-        CALLBACK_WITH_SUCCESS(cb, user_data);
-    else
-        CALLBACK_WITH_FAILURE(cb, user_data);
-
-    g_free(network_info);
 }
 
 static int dbm_to_strength(int8_t dbm)
@@ -406,27 +136,500 @@ static int dbm_to_strength(int8_t dbm)
     return -1;
 }
 
+static void qti_store_reg_properties(mmclient_nw_reg_properties_t *reg_properties, struct netreg_data *data)
+{
+    if (reg_properties == NULL) {
+        DBG("[%s] reg_properties is NULL", data->modemPath);
+        return;
+    }
+
+    DBG("[%s] validity_mask %08X", data->modemPath, reg_properties->validity_mask);
+    init_netreg_info(&(data->netreg_info));
+
+    if (reg_properties->validity_mask & MMCLIENT_NW_REG_STATUS_MASK) {
+        data->netreg_info.nwstatus = to_ofono_status(reg_properties->status);
+        DBG("[%s] mm status %d, ofono status %d", data->modemPath, reg_properties->status, data->netreg_info.nwstatus);
+        data->netreg_info.validity_mask |= MMCLIENT_NW_REG_STATUS_MASK;
+    }
+
+    if (reg_properties->validity_mask & MMCLIENT_NW_REG_LAC_MASK) {
+        DBG("[%s] lac %d", data->modemPath, reg_properties->lac);
+        data->netreg_info.lac = reg_properties->lac;
+        data->netreg_info.validity_mask |= MMCLIENT_NW_REG_LAC_MASK;
+    }
+
+    if (reg_properties->validity_mask & MMCLIENT_NW_REG_CELL_ID_MASK) {
+        DBG("[%s] ci %d", data->modemPath, reg_properties->cell_id);
+        data->netreg_info.ci = reg_properties->cell_id;
+        data->netreg_info.validity_mask |= MMCLIENT_NW_REG_CELL_ID_MASK;
+    }
+
+    if (reg_properties->validity_mask & MMCLIENT_NW_REG_TECH_MASK) {
+        data->netreg_info.tech = to_ofono_tech(reg_properties->technology);
+        DBG("[%s] mm tech %d, ofono tech %d", data->modemPath, reg_properties->technology, data->netreg_info.tech);
+        data->netreg_info.validity_mask |= MMCLIENT_NW_REG_TECH_MASK;
+    }
+
+    if (reg_properties->validity_mask & MMCLIENT_NW_REG_OPERATOR_NAME_MASK) {
+        DBG("[%s] operator name %s", data->modemPath, reg_properties->operator_name);
+        strncpy(data->netreg_info.operator_name, reg_properties->operator_name, sizeof(data->netreg_info.operator_name));
+        data->netreg_info.validity_mask |= MMCLIENT_NW_REG_OPERATOR_NAME_MASK;
+    }
+
+    if (reg_properties->validity_mask & MMCLIENT_NW_REG_MCC_MASK) {
+        DBG("[%s] mcc %s", data->modemPath, reg_properties->mcc);
+        strncpy(data->netreg_info.mcc, reg_properties->mcc, sizeof(data->netreg_info.mcc));
+        data->netreg_info.validity_mask |= MMCLIENT_NW_REG_MCC_MASK;
+    }
+
+    if (reg_properties->validity_mask & MMCLIENT_NW_REG_MNC_MASK) {
+        DBG("[%s] mnc %s", data->modemPath, reg_properties->mnc);
+        strncpy(data->netreg_info.mnc, reg_properties->mnc, sizeof(data->netreg_info.mnc));
+        data->netreg_info.validity_mask |= MMCLIENT_NW_REG_MNC_MASK;
+    }
+
+    if (reg_properties->validity_mask & MMCLIENT_NW_REG_SIGNAL_STRENGTH_MASK) {
+        data->netreg_info.strength = dbm_to_strength(reg_properties->signal_strength);
+        DBG("[%s] dbm: %d ofono signal strength %d", data->modemPath, reg_properties->signal_strength, data->netreg_info.strength);
+        data->netreg_info.validity_mask |= MMCLIENT_NW_REG_SIGNAL_STRENGTH_MASK;
+    }
+
+}
+
+static gboolean qti_retrive_nw_reg_properties(gpointer user_data)
+{
+    struct ofono_netreg *netreg = (struct ofono_netreg *)user_data;
+    struct netreg_data *data = ofono_netreg_get_data(netreg);
+    mmclient_nw_reg_properties_t reg_properties;
+    mmclient_status_t status;
+
+    DBG("[%s] %s", data->modemPath, __func__);
+
+    status = mmclient_nw_reg_get_properties(data->reg_handle, &reg_properties);
+    DBG("[%s] mmclient_nw_reg_get_properties status=%d ", data->modemPath, status);
+
+    if (status == MMCLIENT_FAILURE) {
+        ofono_error("[%s] %s: failed to invoke mmclient_nw_reg_get_properties", data->modemPath, __func__);
+        return FALSE;
+    }
+    DBG("[%s] MMClient lac %d ci %d mm status %d mm tech %d", data->modemPath, reg_properties.lac,
+                reg_properties.cell_id, reg_properties.status, reg_properties.technology);
+    qti_store_reg_properties(&reg_properties, data);
+
+    return TRUE;
+}
+
+static void qti_nw_status_notify(struct ofono_error *error, int status, int lac,
+                    int ci, int tech, gpointer user_data)
+{
+    struct ofono_netreg *netreg = user_data;
+    struct netreg_data *data = ofono_netreg_get_data(netreg);
+
+    if (error->type != OFONO_ERROR_TYPE_NO_ERROR) {
+        ofono_error("[%s] %s: Error during status notification", data->modemPath, __func__);
+        return;
+    }
+
+    DBG("[%s] %s ofono status %d lac %d ci %d ofono tech %d", data->modemPath, __func__,
+                status, lac, ci, tech);
+    ofono_netreg_status_notify(netreg, status, lac, ci, tech);
+}
+
+
+static void qti_signal_strength_notify(const struct ofono_error *error,
+                        int strength, void *user_data)
+{
+    struct ofono_netreg *netreg = user_data;
+    struct netreg_data *data = ofono_netreg_get_data(netreg);
+
+    if (error->type != OFONO_ERROR_TYPE_NO_ERROR) {
+        ofono_error("[%s] %s: Error during signal strength notification", data->modemPath, __func__);
+        return;
+    }
+
+    DBG("[%s] %s strength %d", data->modemPath, __func__, strength);
+    ofono_netreg_strength_notify(netreg, strength);
+}
+
+static void qti_registration_status(struct ofono_netreg *netreg,
+                ofono_netreg_status_cb_t cb, void *user_data);
+
+static void qti_signal_strength(struct ofono_netreg *netreg,
+                ofono_netreg_strength_cb_t cb, void *user_data);
+
+static gboolean qti_get_nw_status_updates(gpointer user_data)
+{
+    struct ofono_netreg *netreg = (struct ofono_netreg *)user_data;
+    struct netreg_data *data = ofono_netreg_get_data(netreg);
+
+    DBG("[%s] %s %p", data->modemPath, __func__, user_data);
+    qti_registration_status(netreg, qti_nw_status_notify, netreg);
+    return FALSE;
+}
+
+static gboolean qti_get_signal_strength_updates(gpointer user_data)
+{
+    struct ofono_netreg *netreg = (struct ofono_netreg *)user_data;
+    struct netreg_data *data = ofono_netreg_get_data(netreg);
+
+    DBG("[%s] %s %p", data->modemPath, __func__, user_data);
+    qti_signal_strength(netreg, qti_signal_strength_notify, netreg);
+    return FALSE;
+}
+
+
+static void qti_mmclient_nw_reg_ind_cb_fn_t(mmclient_nw_reg_properties_t *nw_reg_properties, void *user_data)
+{
+    struct ofono_netreg *netreg;
+    struct netreg_data *data;
+    if (nw_reg_properties == NULL) {
+        ofono_error("[%s] invalid nw_reg_properties callback. nw_reg_properties is NULL ",  __func__);
+        return;
+    }
+    if (user_data == NULL) {
+        ofono_error("[%s] invalid nw_reg_properties callback. user_data is NULL ",  __func__);
+        return;
+    }
+    netreg = user_data;
+    data = ofono_netreg_get_data(netreg);
+
+    if (data == NULL) {
+        ofono_info("[%s] invalid nw_reg_properties callback. network-registration data is NULL ",  __func__);
+        return;
+    }
+
+    DBG("[%s] %s %p", data->modemPath, __func__, user_data);
+
+    if (nw_reg_properties->validity_mask & MMCLIENT_NW_REG_STATUS_MASK) {
+        DBG("[%s] %s network status changed", data->modemPath, __func__);
+        g_idle_add(qti_get_nw_status_updates, netreg);
+
+    }
+    else if (nw_reg_properties->validity_mask & MMCLIENT_NW_REG_SIGNAL_STRENGTH_MASK) {
+
+        DBG("[%s] %s signal strength changed", data->modemPath, __func__);
+        g_idle_add(qti_get_signal_strength_updates, netreg);
+    }
+    else {
+    }
+}
+
+static void qti_mmclient_nw_reg_scan_cb_fn_t( mmclient_nw_reg_scanned_operators_t *scanned_operators, void* userdata)
+{
+    int i;
+    struct cb_data *cbd = userdata;
+    ofono_netreg_operator_list_cb_t cb = cbd->cb;
+    struct ofono_netreg *netreg = cbd->data;
+    struct netreg_data *data = ofono_netreg_get_data(netreg);
+    struct ofono_network_operator *list = NULL;
+    int num_operators = scanned_operators->num_operators;
+
+    list = g_try_new0(struct ofono_network_operator, num_operators);
+    if (!list) {
+        DBG("[%s] %s", data->modemPath, __func__);
+        CALLBACK_WITH_FAILURE(cb, 0, NULL, netreg);
+        return;
+    }
+
+    for ( i = 0; i < num_operators; i++) {
+        strncpy(list[i].name, scanned_operators->operators[i].operator_name, sizeof(list[i].name));
+        strncpy(list[i].mcc, scanned_operators->operators[i].mcc, sizeof(list[i].mcc));
+        strncpy(list[i].mnc, scanned_operators->operators[i].mnc, sizeof(list[i].mnc));
+        list[i].status = to_ofono_status(scanned_operators->operators[i].status);
+        list[i].tech = to_ofono_tech(scanned_operators->operators[i].technology);
+
+        DBG("[%s]%s (%s:%s) status %d tech :%d  %s",data->modemPath, list[i].name,list[i].mcc, list[i].mnc, list[i].status, list[i].tech, __func__);
+    }
+    CALLBACK_WITH_SUCCESS(cb, num_operators, list, netreg);
+    g_free(list);
+}
+
+static gboolean qti_get_registration_status_cb(int result, gpointer user_data)
+{
+    struct qti_retry_data* retry_data = user_data;
+    struct ofono_netreg *netreg = (struct ofono_netreg *)retry_data->data;
+    struct netreg_data *data = ofono_netreg_get_data(netreg);
+    ofono_netreg_status_cb_t cb = retry_data->user_cb;
+
+    if (result == QTI_SUCCESS) {
+        DBG("[%s] lac %d ci %d ofono status %d ofono tech %d", data->modemPath,
+                    data->netreg_info.lac, data->netreg_info.ci,
+                    data->netreg_info.nwstatus, data->netreg_info.tech);
+        CALLBACK_WITH_SUCCESS(cb, data->netreg_info.nwstatus, data->netreg_info.lac,
+                data->netreg_info.ci, data->netreg_info.tech, retry_data->user_data);
+    }
+    else {
+        ofono_error("[%s] %s: failed to get registration status", data->modemPath, __func__);
+        CALLBACK_WITH_FAILURE(cb, -1, -1, -1, -1, retry_data->user_data);
+    }
+
+    g_free(retry_data);
+}
+
+static gboolean qti_get_registration_status(gpointer user_data)
+{
+    struct ofono_netreg *netreg = (struct ofono_netreg *)user_data;
+    struct netreg_data *data = ofono_netreg_get_data(netreg);
+    gboolean retval;
+
+    retval = qti_retrive_nw_reg_properties(netreg);
+    if (retval == FALSE) {
+        ofono_error("[%s] %s: failed to get registration status data", data->modemPath, __func__);
+        return FALSE;
+    }
+
+    DBG("[%s] netreg_info.validity_mask %08X", data->modemPath, data->netreg_info.validity_mask);
+
+    if (data->netreg_info.validity_mask & MMCLIENT_NW_REG_STATUS_MASK) {
+        DBG("[%s] %s: registration status exists", data->modemPath, __func__);
+        return TRUE;
+    }
+    else {
+        ofono_error("[%s] %s: failed to get registration status data", data->modemPath, __func__);
+        return FALSE;
+    }
+}
+
+
+static void qti_registration_status(struct ofono_netreg *netreg,
+                ofono_netreg_status_cb_t cb, void *user_data)
+{
+    struct netreg_data *data = ofono_netreg_get_data(netreg);
+    struct qti_retry_data* reg_status_retry_data = NULL;
+
+    DBG("[%s] %s", data->modemPath, __func__);
+
+    reg_status_retry_data = g_try_new0(struct qti_retry_data, 1);
+
+    reg_status_retry_data->retries = &(data->nw_reg_get_properties_retries);
+    reg_status_retry_data->maxRetries = MAX_GET_NW_REG_PROPERTIES_RETRIES;
+    reg_status_retry_data->timeout = GET_NW_REG_PROPERTIES_RETRY_TIME_S;
+    reg_status_retry_data->func = qti_get_registration_status;
+    reg_status_retry_data->cb = qti_get_registration_status_cb;
+    reg_status_retry_data->data = netreg;
+
+    reg_status_retry_data->user_cb = cb;
+    reg_status_retry_data->user_data = user_data;
+    snprintf(reg_status_retry_data->name, sizeof(reg_status_retry_data->name),
+            "[%s] trying to get registration status", data->modemPath);
+
+    qti_retry_method_invoke(reg_status_retry_data);
+}
+
+static gboolean qti_get_current_operator_cb(int result, gpointer user_data)
+{
+    struct qti_retry_data* retry_data = user_data;
+    struct ofono_netreg *netreg = (struct ofono_netreg *)retry_data->data;
+    struct netreg_data *data = ofono_netreg_get_data(netreg);
+    ofono_netreg_operator_cb_t cb = retry_data->user_cb;
+    struct ofono_network_operator *operator = g_try_new0(struct ofono_network_operator, 1);
+
+    if (result == QTI_SUCCESS) {
+
+        strncpy(operator->name, data->netreg_info.operator_name, sizeof(operator->name));
+        strncpy(operator->mcc, data->netreg_info.mcc, sizeof(operator->mcc));
+        strncpy(operator->mnc, data->netreg_info.mnc, sizeof(operator->mnc));
+        operator->tech = data->netreg_info.tech;
+        operator->status = data->netreg_info.nwstatus;
+
+        DBG("[%s] %s name: %s mcc: %s mnc: %s ofono status %d ofono tech %d",
+                    data->modemPath, __func__, operator->name,
+                    operator->mcc, operator->mnc, operator->status, operator->tech);
+        CALLBACK_WITH_SUCCESS(cb, operator, retry_data->user_data);
+    }
+    else {
+        ofono_error("[%s] %s: failed to get current operator", data->modemPath, __func__);
+        CALLBACK_WITH_FAILURE(cb, NULL, retry_data->user_data);
+    }
+
+    g_free(operator);
+    g_free(retry_data);
+}
+
+static gboolean qti_get_current_operator(gpointer user_data)
+{
+    struct ofono_netreg *netreg = (struct ofono_netreg *)user_data;
+    struct netreg_data *data = ofono_netreg_get_data(netreg);
+    gboolean retval;
+
+    retval = qti_retrive_nw_reg_properties(netreg);
+    if (retval == FALSE) {
+        ofono_error("[%s] %s: failed to get current operator data", data->modemPath, __func__);
+        return FALSE;
+    }
+
+    DBG("[%s] netreg_info.validity_mask %08X", data->modemPath, data->netreg_info.validity_mask);
+
+    if ((data->netreg_info.validity_mask & MMCLIENT_NW_REG_STATUS_MASK)
+            && (data->netreg_info.validity_mask & MMCLIENT_NW_REG_OPERATOR_NAME_MASK)
+            && (data->netreg_info.validity_mask & MMCLIENT_NW_REG_MCC_MASK)
+            && (data->netreg_info.validity_mask & MMCLIENT_NW_REG_MNC_MASK)) {
+        DBG("[%s] %s: current operator data exists", data->modemPath, __func__);
+        return TRUE;
+    }
+    else {
+        ofono_error("[%s] %s: failed to get current operator data", data->modemPath, __func__);
+        return FALSE;
+    }
+    return retval;
+}
+
+static void qti_current_operator(struct ofono_netreg *netreg, ofono_netreg_operator_cb_t cb, void *user_data)
+{
+    struct netreg_data *data = ofono_netreg_get_data(netreg);
+    struct qti_retry_data* operator_retry_data = NULL;
+
+    DBG("[%s] %s", data->modemPath, __func__);
+
+    operator_retry_data = g_try_new0(struct qti_retry_data, 1);
+
+    operator_retry_data->retries = &(data->nw_reg_get_properties_retries);
+    operator_retry_data->maxRetries = MAX_GET_NW_REG_PROPERTIES_RETRIES;
+    operator_retry_data->timeout = GET_NW_REG_PROPERTIES_RETRY_TIME_S;
+    operator_retry_data->func = qti_get_current_operator;
+    operator_retry_data->cb = qti_get_current_operator_cb;
+    operator_retry_data->data = netreg;
+
+    operator_retry_data->user_cb = cb;
+    operator_retry_data->user_data = user_data;
+    snprintf(operator_retry_data->name, sizeof(operator_retry_data->name),
+            "[%s] trying to get current operator", data->modemPath);
+
+    qti_retry_method_invoke(operator_retry_data);
+}
+
+
+static void qti_list_operators(struct ofono_netreg *netreg,
+            ofono_netreg_operator_list_cb_t cb, void *user_data)
+{
+    struct netreg_data *data = ofono_netreg_get_data(netreg);
+    struct cb_data *cbd = cb_data_new(cb, user_data);
+    mmclient_status_t status;
+
+    DBG("[%s] %s", data->modemPath, __func__);
+
+    status = mmclient_nw_reg_scan_operators(data->reg_handle, qti_mmclient_nw_reg_scan_cb_fn_t, cbd);
+    if (status == MMCLIENT_FAILURE) {
+        CALLBACK_WITH_FAILURE(cb, 0, NULL, user_data);
+        g_free(cbd);
+    }
+}
+
+static void qti_register_auto(struct ofono_netreg *netreg,
+                ofono_netreg_register_cb_t cb, void *user_data)
+{
+    struct netreg_data *data = ofono_netreg_get_data(netreg);
+    mmclient_status_t status;
+    mmclient_nw_reg_register_network_info_t network_info;
+
+    DBG("[%s] %s", data->modemPath, __func__);
+
+    memset(&network_info, 0, sizeof(network_info));
+    network_info.system_sel_pref = MMCLIENT_NW_REG_SEL_PREF_AUTO;
+
+    status = mmclient_nw_reg_register_network(data->reg_handle, &network_info);
+    DBG("[%s] %s mmclient_nw_reg_register_network status=%d ", data->modemPath, __func__, status);
+
+    if (status == MMCLIENT_SUCCESS)
+        CALLBACK_WITH_SUCCESS(cb, user_data);
+    else
+        CALLBACK_WITH_FAILURE(cb, user_data);
+}
+
+static void qti_register_manual(struct ofono_netreg *netreg,
+                const char *mcc, const char *mnc,
+                ofono_netreg_register_cb_t cb, void *user_data)
+{
+    struct netreg_data *data = ofono_netreg_get_data(netreg);
+    mmclient_status_t status;
+    mmclient_nw_reg_register_network_info_t network_info;
+
+    DBG("[%s] %s", data->modemPath, __func__);
+
+    memset(&network_info, 0, sizeof(network_info));
+    network_info.system_sel_pref = MMCLIENT_NW_REG_SEL_PREF_MANUAL;
+    strncpy(network_info.mcc, mcc, sizeof(network_info.mcc));
+    strncpy(network_info.mnc, mnc, sizeof(network_info.mnc));
+
+    status = mmclient_nw_reg_register_network(data->reg_handle, &network_info);
+    DBG("[%s] %s mmclient_nw_reg_register_network status=%d ", data->modemPath, __func__, status);
+
+    if (status == MMCLIENT_SUCCESS)
+        CALLBACK_WITH_SUCCESS(cb, user_data);
+    else
+        CALLBACK_WITH_FAILURE(cb, user_data);
+}
+
+static gboolean qti_get_signal_strength_cb(int result, gpointer user_data)
+{
+    struct qti_retry_data* retry_data = user_data;
+    struct ofono_netreg *netreg = (struct ofono_netreg *)retry_data->data;
+    struct netreg_data *data = ofono_netreg_get_data(netreg);
+    ofono_netreg_strength_cb_t cb = retry_data->user_cb;
+
+    if (result == QTI_SUCCESS) {
+
+        DBG("[%s] %s strength: %d", data->modemPath, __func__,
+                               data->netreg_info.strength);
+        CALLBACK_WITH_SUCCESS(cb, data->netreg_info.strength, retry_data->user_data);
+    }
+    else {
+        ofono_error("[%s] %s: failed to get signal strength", data->modemPath, __func__);
+        CALLBACK_WITH_FAILURE(cb, -1, retry_data->user_data);
+    }
+
+    g_free(retry_data);
+}
+
+static gboolean qti_get_signal_strength(gpointer user_data)
+{
+    struct ofono_netreg *netreg = (struct ofono_netreg *)user_data;
+    struct netreg_data *data = ofono_netreg_get_data(netreg);
+    gboolean retval;
+
+    retval = qti_retrive_nw_reg_properties(netreg);
+    if (retval == FALSE) {
+        ofono_error("[%s] %s: failed to get signal strength data", data->modemPath, __func__);
+        return FALSE;
+    }
+
+    retval = data->netreg_info.validity_mask & MMCLIENT_NW_REG_SIGNAL_STRENGTH_MASK;
+
+    if (retval) {
+        DBG("[%s] %s: signal strength data exists", data->modemPath, __func__);
+    }
+    else {
+        ofono_error("[%s] %s: failed to get signal strength data", data->modemPath, __func__);
+    }
+    return retval;
+}
+
+
 static void qti_signal_strength(struct ofono_netreg *netreg,
                 ofono_netreg_strength_cb_t cb, void *user_data)
 {
     struct netreg_data *data = ofono_netreg_get_data(netreg);
-    mmclient_status_t status;
-    int strength;
-    mmclient_nw_reg_properties_t reg_properties;
+    struct qti_retry_data* signal_retry_data = NULL;
+
     DBG("[%s] %s", data->modemPath, __func__);
 
-    status = mmclient_nw_reg_get_operator(data->reg_handle,&reg_properties);
-    if (status != MMCLIENT_SUCCESS) {
-        ofono_error("[%s] %s: failed to invoke mmclient_nw_reg_get_operator",
-                         data->modemPath, __func__);
-        CALLBACK_WITH_FAILURE(cb, -1, user_data);
-    } else {
-        strength = dbm_to_strength(reg_properties.signal_strength);
-        DBG("[%s] %s dbm: %d, strength: %d", data->modemPath, __func__,
-                               reg_properties.signal_strength, strength);
-        CALLBACK_WITH_SUCCESS(cb, strength, user_data);
-    }
+    signal_retry_data = g_try_new0(struct qti_retry_data, 1);
+
+    signal_retry_data->retries = &(data->nw_reg_get_properties_retries);
+    signal_retry_data->maxRetries = MAX_GET_NW_REG_PROPERTIES_RETRIES;
+    signal_retry_data->timeout = GET_NW_REG_PROPERTIES_RETRY_TIME_S;
+    signal_retry_data->func = qti_get_signal_strength;
+    signal_retry_data->cb = qti_get_signal_strength_cb;
+    signal_retry_data->data = netreg;
+
+    signal_retry_data->user_cb = cb;
+    signal_retry_data->user_data = user_data;
+    snprintf(signal_retry_data->name, sizeof(signal_retry_data->name),
+            "[%s] trying to get signal strength", data->modemPath);
+
+    qti_retry_method_invoke(signal_retry_data);
 }
+
 
 static gboolean qti_ofono_netreg_register(gpointer user)
 {
@@ -444,30 +647,15 @@ static int qti_netreg_probe(struct ofono_netreg *netreg,
     mmclient_status_t status;
     struct qti_data *qti_data = user_data;
 
-    data->nw_reg_properties_watches = __ofono_watchlist_new(g_free);
-    data->nw_reg_properties_valid = 0;
     data->modemPath = ofono_modem_get_path(qti_data->modem);
     ofono_netreg_set_data(netreg, data);
     DBG("[%s] %s", data->modemPath, __func__);
 
-    mmclient_nw_reg_validity_mask_t valid_mask =
-        MMCLIENT_NW_REG_MODE_MASK
-        | MMCLIENT_NW_REG_STATUS_MASK
-        | MMCLIENT_NW_REG_LAC_MASK
-        | MMCLIENT_NW_REG_CELL_ID_MASK
-        | MMCLIENT_NW_REG_MCC_MASK
-        | MMCLIENT_NW_REG_MNC_MASK
-        | MMCLIENT_NW_REG_TECH_MASK
-        | MMCLIENT_NW_REG_OPERATOR_NAME_MASK
-        | MMCLIENT_NW_REG_SIGNAL_STRENGTH_MASK;
-
-    data->nad_handle = qti_data->nad_handle;
-    data->current_rat = MMCLIENT_NW_REG_TECH_GSM;
     if (qti_data->reg_handle != NULL) {
         data->reg_handle = qti_data->reg_handle;
         DBG("[%s] %s reg_handle: %p netreg: %p", data->modemPath, __func__, data->reg_handle, netreg);
     } else {
-        data->reg_handle = mmclient_nw_reg_get_srvc_hndl(data->nad_handle, NULL);
+        data->reg_handle = mmclient_nw_reg_get_srvc_hndl(qti_data->nad_handle, NULL);
         if (data->reg_handle == NULL) {
             ofono_error("[%s] %s: failed to get reg handler", data->modemPath, __func__);
             return -1;
@@ -476,6 +664,11 @@ static int qti_netreg_probe(struct ofono_netreg *netreg,
         DBG("[%s] %s reg_handle: %p netreg: %p", data->modemPath, __func__, data->reg_handle, netreg);
     }
     DBG("[%s] %s reg_handle: %p netreg: %p", data->modemPath, __func__, data->reg_handle, netreg);
+
+    mmclient_nw_reg_validity_mask_t valid_mask =
+                MMCLIENT_NW_REG_STATUS_MASK
+                | MMCLIENT_NW_REG_SIGNAL_STRENGTH_MASK;
+
     status = mmclient_nw_reg_properties_register_ind(data->reg_handle,
             qti_mmclient_nw_reg_ind_cb_fn_t, valid_mask, netreg);
 

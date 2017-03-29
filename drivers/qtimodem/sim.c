@@ -52,63 +52,202 @@
 #define EF_STATUS_INVALIDATED 0
 #define EF_STATUS_VALID 1
 
-#define MAX_SIM_HANDLE_RETRIES 20
-#define SIM_HANDLE_RETRY_TIME_S 5
+struct sim_property_data
+{
+    struct ofono_sim *sim;
+    mmclient_sim_properties_validity_mask_t mask;
+    char field_name[128];
+};
 
-#define MAX_GET_SIM_PROPERTIES_RETRIES 20
-#define GET_SIM_PROPERTIES_RETRY_TIME_S 5
+struct sim_info
+{
+    gboolean card_present;
+    enum ofono_sim_password_type passwd_state;
+    int retries[OFONO_SIM_PASSWORD_INVALID];
+    char imsi[MMCLIENT_IMSI_LEN + 1];
+    char mcc[MMCLIENT_MCC_LEN + 1];
+    char mnc_length_data[4];
+    char mnc[MMCLIENT_MNC_LEN + 1];
+    char iccid[MMCLIENT_SIM_ICCID_LEN + 1];
+    char spn[MMCLIENT_SIM_SPN_LEN + 2];
 
-#define MAX_SIM_REGISTER_CALLBACK_RETRIES 5
-#define SIM_REGISTER_CALLBACK_RETRY_TIME_S 5
-
+    mmclient_sim_properties_validity_mask_t validity_mask;
+};
 
 struct sim_data
 {
-    struct ofono_modem *modem;
     mmclient_nad_hndl_t nad_handle;
     mmclient_sim_hndl_t sim_handle;
-    bool card_present;
-    uint8_t  passwd_state;
-    mmclient_sim_properties_t sim_info;
-    char operator_name[MMCLIENT_OPERATOR_NAME_LEN + 1];
-    mmclient_sim_lock_pin_info_t  *lock_pin_info;
-    mmclient_sim_enter_pin_info_t  *enter_pin_info;
-    mmclient_sim_reset_pin_info_t  *reset_pin_info;
-    int retries[OFONO_SIM_PASSWORD_INVALID];
+    struct sim_info sim_info;
     const char *modemPath;
     int sim_handle_retries;
     int sim_register_ind_cb_retries;
     int sim_get_properties_retries;
 };
 
-mmclient_sim_availability_t *sim_status = NULL;
-static const char mnc_length_data[] = {0, 0, 0, MMCLIENT_MCC_LEN};
+
+static gboolean qti_check_card_present(struct sim_data *sd, mmclient_sim_availability_t sim_avail)
+{
+    gboolean changed = FALSE;
+    gboolean new_status =
+            (sim_avail == MMCLIENT_SIM_PRESENT)
+            || (sim_avail == MMCLIENT_SIM_READY)
+            || (sim_avail == MMCLIENT_SIM_LOCKED_OUT)
+            || (sim_avail == MMCLIENT_SIM_RESETTING);
+
+    if (sd->sim_info.card_present != new_status) {
+        DBG("[%s] card present changed: %d=>%d", sd->modemPath, sd->sim_info.card_present, new_status);
+        sd->sim_info.card_present = new_status;
+        changed = TRUE;
+    }
+    else {
+        changed = FALSE;
+    }
+
+    return changed;
+}
+
+static void qti_store_sim_properties(mmclient_sim_properties_t *sim_properties, struct sim_data *sd)
+{
+    if (sim_properties == NULL) {
+        DBG("[%s] sim_properties is NULL", sd->modemPath);
+        return;
+    }
+
+    DBG("[%s] validity_mask %08X", sd->modemPath, sim_properties->validity_mask);
+    sd->sim_info.validity_mask = 0;
+
+    if (sim_properties->validity_mask & MMCLIENT_SIM_CARD_PRESENT_MASK) {
+        DBG("[%s] availability %d", sd->modemPath, sim_properties->availability);
+        qti_check_card_present(sd, sim_properties->availability);
+        sd->sim_info.validity_mask |= MMCLIENT_SIM_CARD_PRESENT_MASK;
+    }
+
+    if (sim_properties->validity_mask & MMCLIENT_SIM_IMSI_MASK) {
+        DBG("[%s] imsi %s", sd->modemPath, sim_properties->imsi);
+        strncpy(sd->sim_info.imsi, sim_properties->imsi, sizeof(sd->sim_info.imsi));
+        sd->sim_info.validity_mask |= MMCLIENT_SIM_IMSI_MASK;
+    }
+
+    if (sim_properties->validity_mask & MMCLIENT_SIM_MCC_MASK) {
+        DBG("[%s] mcc  %s", sd->modemPath, sim_properties->mcc);
+        strncpy(sd->sim_info.mcc, sim_properties->mcc, sizeof(sd->sim_info.mcc));
+        sd->sim_info.validity_mask |= MMCLIENT_SIM_MCC_MASK;
+    }
+
+    if (sim_properties->validity_mask & MMCLIENT_SIM_MNC_MASK) {
+        DBG("[%s] mnc %s",sd->modemPath, sim_properties->mnc);
+        strncpy(sd->sim_info.mnc,sim_properties->mnc, sizeof(sd->sim_info.mnc));
+        sd->sim_info.mnc_length_data[3] = strlen(sd->sim_info.mnc);
+        sd->sim_info.validity_mask |= MMCLIENT_SIM_MNC_MASK;
+    }
+
+    if (sim_properties->validity_mask & MMCLIENT_CARD_IDENTIFIER_MASK) {
+        DBG("[%s] iccid %s", sd->modemPath, sim_properties->iccid);
+        strncpy(sd->sim_info.iccid, sim_properties->iccid, sizeof(sd->sim_info.iccid));
+        sd->sim_info.validity_mask |= MMCLIENT_CARD_IDENTIFIER_MASK;
+    }
+
+    if (sim_properties->validity_mask & MMCLIENT_SERVICE_PROVIDER_NAME_MASK) {
+        DBG("[%s] spn %s", sd->modemPath, sim_properties->spn);
+        snprintf(sd->sim_info.spn, sizeof(sd->sim_info.spn), " %s", sim_properties->spn);
+        sd->sim_info.validity_mask |= MMCLIENT_SERVICE_PROVIDER_NAME_MASK;
+    }
+
+    if (sim_properties->validity_mask & MMCLIENT_PIN_REQUIRED_MASK) {
+        DBG("[%s] pin_req %04X", sd->modemPath, sim_properties->pin_req);
+
+        if (sim_properties->pin_req == 0) { /* Ready */
+            sd->sim_info.passwd_state = OFONO_SIM_PASSWORD_NONE;
+        }
+        else if ((sim_properties->pin_req & MMCLIENT_SIM_PIN1_REQ_MASK)
+                || (sim_properties->pin_req & MMCLIENT_SIM_UNIV_PIN_REQ_MASK)
+                ) { /* PUK1 or PUK for UPIN is required */
+            sd->sim_info.passwd_state =  OFONO_SIM_PASSWORD_SIM_PIN;
+        }
+        else if (sim_properties->pin_req & MMCLIENT_SIM_PUK1_REQ_MASK) {
+            /* PIN1 or UPIN is required */
+            sd->sim_info.passwd_state = OFONO_SIM_PASSWORD_SIM_PUK;
+        }
+        else {
+            sd->sim_info.passwd_state = OFONO_SIM_PASSWORD_INVALID;
+        }
+
+        sd->sim_info.validity_mask |= MMCLIENT_PIN_REQUIRED_MASK;
+    }
+
+    if (sim_properties->validity_mask & MMCLIENT_SIM_RETRIES_MASK) {
+        sd->sim_info.retries[OFONO_SIM_PASSWORD_SIM_PIN] = sim_properties->pin_retries.pin1_retries;
+        sd->sim_info.retries[OFONO_SIM_PASSWORD_SIM_PUK] = sim_properties->pin_retries.puk1_retries;
+
+        sd->sim_info.retries[OFONO_SIM_PASSWORD_SIM_PIN2] = sim_properties->pin_retries.pin2_retries;
+        sd->sim_info.retries[OFONO_SIM_PASSWORD_SIM_PUK2] = sim_properties->pin_retries.puk2_retries;
+
+        sd->sim_info.validity_mask |= MMCLIENT_SIM_RETRIES_MASK;
+    }
+}
+
 
 static gboolean qti_retrive_sim_properties(gpointer user_data)
 {
     struct ofono_sim *sim = (struct ofono_sim *)user_data;
     struct sim_data *data = ofono_sim_get_data(sim);
     mmclient_status_t status;
+    mmclient_sim_properties_t sim_properties;
 
     DBG("[%s]", data->modemPath);
 
-    status = mmclient_sim_get_properties(data->sim_handle, &(data->sim_info));
+    status = mmclient_sim_get_properties(data->sim_handle, &sim_properties);
     DBG("[%s] mmclient_sim_get_properties status=%d ", data->modemPath, status);
-    if (status == MMCLIENT_SUCCESS) {
-        DBG("[%s] Succeeded calling mmclient_sim_get_properties", data->modemPath);
-        return TRUE;
-    }
-    else {
-        DBG("[%s] qti_get_sim_status: failed to calling mmclient_sim_get_properties", data->modemPath);
+    if (status == MMCLIENT_FAILURE) {
+        ofono_error("[%s] qti_get_sim_status: failed to calling mmclient_sim_get_properties", data->modemPath);
         return FALSE;
     }
 
+    DBG("[%s] Succeeded calling mmclient_sim_get_properties", data->modemPath);
+    qti_store_sim_properties(&sim_properties, data);
+
+    return TRUE;
+
 }
 
-gboolean qti_read_imsi_cb(int result, gpointer user_data)
+
+static gboolean qti_read_sim_property(gpointer user_data)
+{
+    struct sim_property_data *prop_data = (struct sim_property_data *)user_data;
+    struct ofono_sim *sim = prop_data->sim;
+
+    struct sim_data *sim_data = ofono_sim_get_data(sim);
+    gboolean retval;
+
+
+    if (prop_data->mask == 0) {
+        DBG("[%s] %s: %s data not supported", sim_data->modemPath, __func__, prop_data->field_name);
+        return TRUE;
+    }
+
+    retval = qti_retrive_sim_properties(sim);
+    if (retval == FALSE) {
+        ofono_error("[%s] %s: failed to read %s data", sim_data->modemPath, __func__, prop_data->field_name);
+        return FALSE;
+    }
+
+    retval = (sim_data->sim_info.validity_mask & prop_data->mask) != 0;
+    if (retval) {
+        DBG("[%s] %s: %s data exists", sim_data->modemPath, __func__, prop_data->field_name);
+    }
+    else {
+        ofono_error("[%s] %s: failed to read %s data", sim_data->modemPath, __func__, prop_data->field_name);
+    }
+    return retval;
+}
+
+
+static gboolean qti_read_imsi_cb(int result, gpointer user_data)
 {
     struct qti_retry_data* retry_data = user_data;
-    struct ofono_sim *sim = (struct ofono_sim *)retry_data->data;
+    struct sim_property_data* property_data = (struct sim_property_data*)retry_data->data;
+    struct ofono_sim *sim = property_data->sim;
     struct sim_data *sd = ofono_sim_get_data(sim);
     ofono_sim_imsi_cb_t cb = retry_data->user_cb;
 
@@ -121,23 +260,34 @@ gboolean qti_read_imsi_cb(int result, gpointer user_data)
         CALLBACK_WITH_FAILURE(cb, NULL, retry_data->user_data);
     }
 
+    g_free(property_data);
     g_free(retry_data);
 }
 
+#define MAX_GET_SIM_PROPERTIES_RETRIES 5
+#define GET_SIM_PROPERTIES_RETRY_TIME_S 10
 
 static void qti_read_imsi(struct ofono_sim *sim, ofono_sim_imsi_cb_t cb, void *user_data)
 {
     struct sim_data *data = ofono_sim_get_data(sim);
-    struct qti_retry_data* sim_imsi_retry_data;
+    struct qti_retry_data* sim_imsi_retry_data = NULL;
+    struct sim_property_data* property_data = NULL;
+
+    DBG("[%s] %s", data->modemPath, __func__);
 
     sim_imsi_retry_data = g_try_new0(struct qti_retry_data, 1);
 
     sim_imsi_retry_data->retries = &(data->sim_get_properties_retries);
     sim_imsi_retry_data->maxRetries = MAX_GET_SIM_PROPERTIES_RETRIES;
     sim_imsi_retry_data->timeout = GET_SIM_PROPERTIES_RETRY_TIME_S;
-    sim_imsi_retry_data->func = qti_retrive_sim_properties;
+    sim_imsi_retry_data->func = qti_read_sim_property;
     sim_imsi_retry_data->cb = qti_read_imsi_cb;
-    sim_imsi_retry_data->data = sim;
+
+    property_data = g_try_new0(struct sim_property_data, 1);
+    property_data->sim = sim;
+    property_data->mask = MMCLIENT_SIM_IMSI_MASK;
+    snprintf(property_data->field_name, sizeof(property_data->field_name), "%s", "IMSI");
+    sim_imsi_retry_data->data = property_data;
 
     sim_imsi_retry_data->user_cb = cb;
     sim_imsi_retry_data->user_data = user_data;
@@ -148,46 +298,123 @@ static void qti_read_imsi(struct ofono_sim *sim, ofono_sim_imsi_cb_t cb, void *u
 
 }
 
+
+static gboolean qti_read_sim_property_cb(int result, gpointer user_data)
+{
+    struct qti_retry_data* retry_data = user_data;
+    struct sim_property_data* property_data = (struct sim_property_data*)retry_data->data;
+    struct ofono_sim *sim = property_data->sim;
+    struct sim_data *sd = ofono_sim_get_data(sim);
+    ofono_sim_file_info_cb_t cb = retry_data->user_cb;
+
+    long len = -1;
+    enum ofono_sim_file_structure file_structure = OFONO_SIM_FILE_STRUCTURE_TRANSPARENT;
+    unsigned char access[3] = { 0x00, 0x00, 0x00 };
+
+    if (result != QTI_SUCCESS) {
+        ofono_error("[%s] %s: failed to read %s data", sd->modemPath, __func__, property_data->field_name);
+        CALLBACK_WITH_FAILURE(cb, -1, -1, -1, NULL, 0, retry_data->user_data);
+        goto finish;
+    }
+
+    switch (property_data->mask)
+    {
+    case MMCLIENT_SERVICE_PROVIDER_NAME_MASK:
+
+        DBG("[%s] [%s] %s success", sd->modemPath, __func__, property_data->field_name);
+        len = strlen(sd->sim_info.spn);
+        break;
+
+    case MMCLIENT_SIM_MCC_MASK:
+
+        DBG("[%s] [%s] %s success", sd->modemPath, __func__, property_data->field_name);
+        len = sizeof(sd->sim_info.mnc_length_data);
+        break;
+
+    case MMCLIENT_CARD_IDENTIFIER_MASK:
+
+        DBG("[%s] [%s] %s success", sd->modemPath, __func__, property_data->field_name);
+        len = strlen(sd->sim_info.iccid) / 2;
+        break;
+
+/* wait for modem manager
+    case MMCLIENT_PREF_LANG_MASK:
+        DBG("[%s] [%s] %s success", sim_data->modemPath, __func__);
+        len = strlen(sim_data->sim_info.iccid);
+        CALLBACK_WITH_SUCCESS(cb, len, file_structure, 0, access, EF_STATUS_VALID, data);
+        break;
+*/
+
+    }
+
+    if (len >= 0) {
+        CALLBACK_WITH_SUCCESS(cb, len, file_structure, 0, access, EF_STATUS_VALID, retry_data->user_data);
+    }
+    else {
+        CALLBACK_WITH_FAILURE(cb, len, -1, -1, NULL, 0, retry_data->user_data);
+    }
+
+finish:
+    g_free(property_data);
+    g_free(retry_data);
+}
+
+
 static void qti_read_file_info(struct ofono_sim *sim, int fileid,
                                 const unsigned char *path,
                                 unsigned int path_len,
-                                ofono_sim_file_info_cb_t cb, void *data)
+                                ofono_sim_file_info_cb_t cb, void *user_data)
 {
-    struct sim_data *sim_data = ofono_sim_get_data(sim);
-    struct qti_data *qti_data = ofono_modem_get_data(sim_data->modem);
-    struct ofono_netreg *netreg = qti_data->netreg;
+    struct sim_data *data = ofono_sim_get_data(sim);
+    struct qti_retry_data* sim_property_retry_data;
+    struct sim_property_data* property_data = NULL;
 
-    int retval;
-    long len;
-    enum ofono_sim_file_structure file_structure = OFONO_SIM_FILE_STRUCTURE_TRANSPARENT;
-    unsigned char access[3] = { 0x00, 0x00, 0x00 };
-    DBG("[%s] [%s] %04x", sim_data->modemPath, __func__, fileid);
+    sim_property_retry_data = g_try_new0(struct qti_retry_data, 1);
+
+    sim_property_retry_data->retries = &(data->sim_get_properties_retries);
+    sim_property_retry_data->maxRetries = MAX_GET_SIM_PROPERTIES_RETRIES;
+    sim_property_retry_data->timeout = GET_SIM_PROPERTIES_RETRY_TIME_S;
+    sim_property_retry_data->func = qti_read_sim_property;
+    sim_property_retry_data->cb = qti_read_sim_property_cb;
+
+    property_data = g_try_new0(struct sim_property_data, 1);
+    property_data->sim = sim;
 
     switch (fileid)
     {
     case SIM_EFSPN_FILEID:
-        retval = qti_get_operator(netreg, sim_data->operator_name, sizeof(sim_data->operator_name));
-        if (retval == 0) {
-            DBG("[%s] [%s] SIM_EFSPN_FILEID success", sim_data->modemPath, __func__);
-            len = strlen(sim_data->operator_name) + 1; // count the white space
-            CALLBACK_WITH_SUCCESS(cb, len, file_structure, 0, access, EF_STATUS_VALID, data);
-        } else {
-            ofono_error("[%s] [%s] SIM_EFSPN_FILEID failure", sim_data->modemPath, __func__);
-            CALLBACK_WITH_FAILURE(cb, -1, -1, -1, NULL, 0, data);
-        }
+        property_data->mask = MMCLIENT_SERVICE_PROVIDER_NAME_MASK;
+        snprintf(property_data->field_name, sizeof(property_data->field_name), "%s", "SIM_EFSPN_FILEID");
         break;
 
     case SIM_EFAD_FILEID:
-        DBG("[%s] [%s] SIM_EFAD_FILEID success", sim_data->modemPath, __func__);
-        len = sizeof(mnc_length_data);
-        CALLBACK_WITH_SUCCESS(cb, len, file_structure, 0, access,
-                    EF_STATUS_VALID, data);
+        property_data->mask = MMCLIENT_SIM_MCC_MASK;
+        snprintf(property_data->field_name, sizeof(property_data->field_name), "%s", "SIM_EFAD_FILEID");
         break;
 
+    case SIM_EF_ICCID_FILEID:
+        property_data->mask = MMCLIENT_CARD_IDENTIFIER_MASK;
+        snprintf(property_data->field_name, sizeof(property_data->field_name), "%s", "SIM_EF_ICCID_FILEID");
+        break;
+
+/*  wait for modem manager
+    case SIM_EFPL_FILEID:
+        break;
+*/
     default:
-        CALLBACK_WITH_FAILURE(cb, -1, -1, -1, NULL, 0, data);
+        snprintf(property_data->field_name, sizeof(property_data->field_name), "%04X", fileid);
         break;
     }
+
+    sim_property_retry_data->data = property_data;
+
+    sim_property_retry_data->user_cb = cb;
+    sim_property_retry_data->user_data = user_data;
+    snprintf(sim_property_retry_data->name, sizeof(sim_property_retry_data->name),
+            "[%s] trying to get sim fileid: %04x", data->modemPath, fileid);
+
+    qti_retry_method_invoke(sim_property_retry_data);
+
 }
 
 static void qti_read_file_transparent(struct ofono_sim *sim, int fileid,
@@ -197,22 +424,50 @@ static void qti_read_file_transparent(struct ofono_sim *sim, int fileid,
                 ofono_sim_read_cb_t cb, void *data)
 {
     struct sim_data *sim_data = ofono_sim_get_data(sim);
-    DBG("[%s] [%s] %04x", sim_data->modemPath, __func__, fileid);
-    char name[MMCLIENT_OPERATOR_NAME_LEN + 2];
+    DBG("[%s] [%s] fileid: %04X", sim_data->modemPath, __func__, fileid);
+    unsigned char iccid_buf[10], high, low;
+    int i, len;
 
     switch (fileid) {
     case SIM_EFSPN_FILEID:
 
-        DBG("[%s] [%s] SIM_EFSPN_FILEID success", sim_data->modemPath, __func__);
-        sprintf(name, " %s", sim_data->operator_name);
-        CALLBACK_WITH_SUCCESS(cb, name, strlen(name), data);
+        DBG("[%s] [%s] SIM_EFSPN_FILEID success, spn: %s", sim_data->modemPath, __func__, sim_data->sim_info.spn);
+        CALLBACK_WITH_SUCCESS(cb, sim_data->sim_info.spn, strlen(sim_data->sim_info.spn), data);
         break;
 
     case SIM_EFAD_FILEID:
 
         DBG("[%s] [%s] SIM_EFAD_FILEID success", sim_data->modemPath, __func__);
-        CALLBACK_WITH_SUCCESS(cb, mnc_length_data, sizeof(mnc_length_data), data);
+        for (i = 0; i < sizeof(sim_data->sim_info.mnc_length_data); i ++) {
+            DBG("[%s] [%s] mnc_length_data[%d]=%02X", sim_data->modemPath, __func__, i, sim_data->sim_info.mnc_length_data[i]);
+        }
+        CALLBACK_WITH_SUCCESS(cb, sim_data->sim_info.mnc_length_data, sizeof(sim_data->sim_info.mnc_length_data), data);
         break;
+
+    case SIM_EF_ICCID_FILEID:
+
+        DBG("[%s] [%s] SIM_EF_ICCID_FILEID success. iccid: %s", sim_data->modemPath, __func__, sim_data->sim_info.iccid);
+
+        len = strlen(sim_data->sim_info.iccid) / 2;
+        for (i = 0; i < len; i ++) {
+            low = (unsigned char)(sim_data->sim_info.iccid[i * 2]) & 0x0F;
+            high = (unsigned char)(sim_data->sim_info.iccid[i * 2 + 1]) << 4;
+            iccid_buf[i] = low | high;
+        }
+
+        for (i = 0; i < sizeof(iccid_buf); i ++) {
+            DBG("[%s] [%s] iccid_buf[%d]=%02X", sim_data->modemPath, __func__, i, iccid_buf[i]);
+        }
+        CALLBACK_WITH_SUCCESS(cb, iccid_buf, len, data);
+        break;
+
+/* wait for modem manager
+    case SIM_EFPL_FILEID:
+
+        DBG("[%s] [%s] SIM_EFPL_FILEID success", sim_data->modemPath, __func__);
+        CALLBACK_WITH_SUCCESS(cb, sim_data->sim_info.iccid, sizeof(sim_data->sim_info.iccid), data);
+        break;
+*/
 
     default:
         CALLBACK_WITH_FAILURE(cb, NULL, 0, data);
@@ -221,67 +476,218 @@ static void qti_read_file_transparent(struct ofono_sim *sim, int fileid,
 
 }
 
+static gboolean qti_query_pin_retries_cb(int result, gpointer user_data)
+{
+    struct qti_retry_data* retry_data = user_data;
+    struct sim_property_data* property_data = (struct sim_property_data*)retry_data->data;
+    struct ofono_sim *sim = property_data->sim;
+    struct sim_data *sd = ofono_sim_get_data(sim);
+    ofono_sim_pin_retries_cb_t cb = retry_data->user_cb;
+    int i;
+
+    if (result != QTI_SUCCESS || sd->sim_info.passwd_state == OFONO_SIM_PASSWORD_INVALID) {
+        ofono_error("[%s] %s: failed to read %s data", sd->modemPath, __func__, property_data->field_name);
+        CALLBACK_WITH_FAILURE(cb, NULL, retry_data->user_data);
+    }
+    else {
+        DBG("[%s] %s: success read %s data", sd->modemPath, __func__, property_data->field_name);
+
+        for (i = 0; i < OFONO_SIM_PASSWORD_INVALID; i ++) {
+            DBG("[%s] %s: pin_retries[%d]=%d", sd->modemPath, __func__, i, sd->sim_info.retries[i]);
+        }
+
+        CALLBACK_WITH_SUCCESS(cb, sd->sim_info.retries, retry_data->user_data);
+    }
+
+    g_free(property_data);
+    g_free(retry_data);
+}
+
 static void qti_query_pin_retries(struct ofono_sim *sim, ofono_sim_pin_retries_cb_t cb, void *user_data)
 {
     struct sim_data *data = ofono_sim_get_data(sim);
-    DBG("[%s] pin_retries: passwd state %d", data->modemPath, data->passwd_state);
+    struct qti_retry_data* sim_property_retry_data = NULL;
+    struct sim_property_data* property_data = NULL;
 
-    if (data->passwd_state == OFONO_SIM_PASSWORD_INVALID) {
-        CALLBACK_WITH_FAILURE(cb, NULL, user_data);
-        return;
-    }
-    CALLBACK_WITH_SUCCESS(cb, data->retries, user_data);
+    DBG("[%s] %s", data->modemPath, __func__);
+
+    sim_property_retry_data = g_try_new0(struct qti_retry_data, 1);
+
+    sim_property_retry_data->retries = &(data->sim_get_properties_retries);
+    sim_property_retry_data->maxRetries = MAX_GET_SIM_PROPERTIES_RETRIES;
+    sim_property_retry_data->timeout = GET_SIM_PROPERTIES_RETRY_TIME_S;
+    sim_property_retry_data->func = qti_read_sim_property;
+    sim_property_retry_data->cb = qti_query_pin_retries_cb;
+
+    property_data = g_try_new0(struct sim_property_data, 1);
+    property_data->sim = sim;
+    property_data->mask = MMCLIENT_SIM_RETRIES_MASK;
+    snprintf(property_data->field_name, sizeof(property_data->field_name), "%s", "Pin Retries");
+    sim_property_retry_data->data = property_data;
+
+    sim_property_retry_data->user_cb = cb;
+    sim_property_retry_data->user_data = user_data;
+    snprintf(sim_property_retry_data->name, sizeof(sim_property_retry_data->name),
+            "[%s] trying to get pin retries", data->modemPath);
+
+    qti_retry_method_invoke(sim_property_retry_data);
 }
+
+static gboolean qti_query_password_state_cb(int result, gpointer user_data)
+{
+    struct qti_retry_data* retry_data = user_data;
+    struct sim_property_data* property_data = (struct sim_property_data*)retry_data->data;
+    struct ofono_sim *sim = property_data->sim;
+    struct sim_data *sd = ofono_sim_get_data(sim);
+    ofono_sim_passwd_cb_t cb = retry_data->user_cb;
+
+    if (result != QTI_SUCCESS || sd->sim_info.passwd_state == OFONO_SIM_PASSWORD_INVALID) {
+        ofono_error("[%s] %s: failed to read %s data", sd->modemPath, __func__, property_data->field_name);
+        CALLBACK_WITH_FAILURE(cb, -1, retry_data->user_data);
+    }
+    else {
+        DBG("[%s] %s: success read %s data password state: %d", sd->modemPath, __func__, property_data->field_name, sd->sim_info.passwd_state);
+        CALLBACK_WITH_SUCCESS(cb,  sd->sim_info.passwd_state, retry_data->user_data);
+    }
+
+    g_free(property_data);
+    g_free(retry_data);
+}
+
 
 static void qti_query_passwd_state(struct ofono_sim *sim,ofono_sim_passwd_cb_t cb, void *user_data)
 {
     struct sim_data *data = ofono_sim_get_data(sim);
-    DBG("[%s] query passwd state %d", data->modemPath, data->passwd_state);
+    struct qti_retry_data* sim_property_retry_data = NULL;
+    struct sim_property_data* property_data = NULL;
 
-    if (data->passwd_state == OFONO_SIM_PASSWORD_INVALID) {
-        CALLBACK_WITH_FAILURE(cb, -1, user_data);
-        return;
-    }
-    CALLBACK_WITH_SUCCESS(cb,  data->passwd_state, user_data);
+    DBG("[%s] %s", data->modemPath, __func__);
+
+    sim_property_retry_data = g_try_new0(struct qti_retry_data, 1);
+
+    sim_property_retry_data->retries = &(data->sim_get_properties_retries);
+    sim_property_retry_data->maxRetries = MAX_GET_SIM_PROPERTIES_RETRIES;
+    sim_property_retry_data->timeout = GET_SIM_PROPERTIES_RETRY_TIME_S;
+    sim_property_retry_data->func = qti_read_sim_property;
+    sim_property_retry_data->cb = qti_query_password_state_cb;
+
+    property_data = g_try_new0(struct sim_property_data, 1);
+    property_data->sim = sim;
+    property_data->mask = MMCLIENT_PIN_REQUIRED_MASK;
+    snprintf(property_data->field_name, sizeof(property_data->field_name), "%s", "Password State");
+    sim_property_retry_data->data = property_data;
+
+    sim_property_retry_data->user_cb = cb;
+    sim_property_retry_data->user_data = user_data;
+    snprintf(sim_property_retry_data->name, sizeof(sim_property_retry_data->name),
+            "[%s] trying to get password state", data->modemPath);
+
+    qti_retry_method_invoke(sim_property_retry_data);
 }
+
 
 static void qti_pin_send(struct ofono_sim * sim, const char * passwd, ofono_sim_lock_unlock_cb_t cb, void * data)
 {
-    struct sim_data *sd= ofono_sim_get_data(sim);
-
+    struct sim_data *sd = ofono_sim_get_data(sim);
+    mmclient_sim_enter_pin_info_t enter_pin_info;
     mmclient_status_t status;
-    DBG("[%s]", sd->modemPath);
-    sd->enter_pin_info->type = UIM_PIN_ID_UNIVERSAL;
-    sd->enter_pin_info->pin_len = strlen(passwd);
-    strncpy(sd->enter_pin_info->pin, passwd, sd->enter_pin_info->pin_len);
 
-    status = mmclient_sim_enter_pin(sd->sim_handle, sd->enter_pin_info);
+    DBG("[%s] %s", sd->modemPath, __func__);
+
+    memset(&enter_pin_info, 0, sizeof(enter_pin_info));
+
+    enter_pin_info.type = UIM_PIN_ID_1;
+    enter_pin_info.pin_len = strlen(passwd);
+    strncpy(enter_pin_info.pin, passwd, sizeof(enter_pin_info.pin));
+
+    status = mmclient_sim_enter_pin(sd->sim_handle, &enter_pin_info);
+    DBG("[%s] %s status: %d", sd->modemPath, __func__, status);
 
     if (status == MMCLIENT_SUCCESS)
         CALLBACK_WITH_SUCCESS(cb, data);
     else
         CALLBACK_WITH_FAILURE(cb, data);
 }
+
 
 static void qti_pin_send_puk(struct ofono_sim *sim, const char *puk,
                 const char *passwd,
                 ofono_sim_lock_unlock_cb_t cb, void *data)
 {
     struct sim_data *sd = ofono_sim_get_data(sim);
+    mmclient_sim_reset_pin_info_t reset_pin_info;
     mmclient_status_t status;
-    sd->reset_pin_info->type = UIM_PIN_ID_UNIVERSAL;
-    sd->reset_pin_info->puk_len = strlen(puk);
-    sd->reset_pin_info->new_pin_len = strlen(passwd);
-    strncpy(sd->reset_pin_info->new_pin, passwd, sd->reset_pin_info->new_pin_len);
-    strncpy(sd->reset_pin_info->puk, puk, sd->reset_pin_info->puk_len);
 
-    status = mmclient_sim_reset_pin(sd->sim_handle, sd->reset_pin_info);
+    DBG("[%s] %s", sd->modemPath, __func__);
+
+    memset(&reset_pin_info, 0, sizeof(reset_pin_info));
+
+    reset_pin_info.type = UIM_PIN_ID_1;
+    reset_pin_info.puk_len = strlen(puk);
+    strncpy(reset_pin_info.puk, puk, sizeof(reset_pin_info.puk));
+    reset_pin_info.new_pin_len = strlen(passwd);
+    strncpy(reset_pin_info.new_pin, passwd, sizeof(reset_pin_info.new_pin));
+
+    status = mmclient_sim_reset_pin(sd->sim_handle, &reset_pin_info);
+    DBG("[%s] %s status: %d", sd->modemPath, __func__, status);
 
     if (status == MMCLIENT_SUCCESS)
         CALLBACK_WITH_SUCCESS(cb, data);
     else
         CALLBACK_WITH_FAILURE(cb, data);
 }
+
+static void qti_pin_change(struct ofono_sim *sim,
+            enum ofono_sim_password_type passwd_type,
+            const char *old_passwd, const char *new_passwd,
+            ofono_sim_lock_unlock_cb_t cb, void *data)
+{
+    struct sim_data *sd = ofono_sim_get_data(sim);
+    mmclient_sim_change_pin_info_t change_pin_info;
+    mmclient_status_t status;
+
+    DBG("[%s] %s", sd->modemPath, __func__);
+
+    memset(&change_pin_info, 0, sizeof(change_pin_info));
+
+    switch (passwd_type) {
+    case OFONO_SIM_PASSWORD_SIM_PIN:
+        change_pin_info.type = UIM_PIN_ID_1;
+        break;
+    case OFONO_SIM_PASSWORD_SIM_PIN2:
+        change_pin_info.type = UIM_PIN_ID_2;
+        break;
+    default:
+        CALLBACK_WITH_FAILURE(cb, data);
+        return;
+    };
+
+    change_pin_info.old_pin_len = strlen(old_passwd);
+    strncpy(change_pin_info.old_pin, old_passwd, sizeof(change_pin_info.old_pin));
+    change_pin_info.new_pin_len = strlen(new_passwd);
+    strncpy(change_pin_info.new_pin, new_passwd, sizeof(change_pin_info.new_pin));
+
+    status = mmclient_sim_change_pin(sd->sim_handle, &change_pin_info);
+    DBG("[%s] %s status: %d", sd->modemPath, __func__, status);
+
+    if (status == MMCLIENT_SUCCESS)
+        CALLBACK_WITH_SUCCESS(cb, data);
+    else
+        CALLBACK_WITH_FAILURE(cb, data);
+}
+
+
+static const int const clck_cpwd_fac[] = {
+    [OFONO_SIM_PASSWORD_SIM_PIN] = UIM_PIN_ID_1,
+    [OFONO_SIM_PASSWORD_SIM_PIN2] = UIM_PIN_ID_2,
+    [OFONO_SIM_PASSWORD_PHSIM_PIN] = -1,
+    [OFONO_SIM_PASSWORD_PHFSIM_PIN] = -1,
+    [OFONO_SIM_PASSWORD_PHNET_PIN] = -1,
+    [OFONO_SIM_PASSWORD_PHNETSUB_PIN] = -1,
+    [OFONO_SIM_PASSWORD_PHSP_PIN] = -1,
+    [OFONO_SIM_PASSWORD_PHCORP_PIN] = -1,
+};
+
 
 static void qti_pin_enable(struct ofono_sim *sim,
                 enum ofono_sim_password_type passwd_type,
@@ -289,36 +695,18 @@ static void qti_pin_enable(struct ofono_sim *sim,
                 ofono_sim_lock_unlock_cb_t cb, void *data)
 {
     struct sim_data *sd = ofono_sim_get_data(sim);
+    mmclient_sim_lock_pin_info_t lock_pin_info;
     mmclient_status_t status;
-    DBG("[%s]", sd->modemPath);
-    if (enable == 1)
-        sd->lock_pin_info->pin_operation = UIM_PIN_OPERATION_DISABLE;
-    else
-        sd->lock_pin_info->pin_operation = UIM_PIN_OPERATION_ENABLE;
 
-    switch (passwd_type) {
-    case OFONO_SIM_PASSWORD_PHSIM_PIN:
-        sd->lock_pin_info->type = UIM_PIN_ID_1;
-        break;
-    case OFONO_SIM_PASSWORD_SIM_PIN2:
-        sd->lock_pin_info->type = UIM_PIN_ID_2;
-        break;
-    case OFONO_SIM_PASSWORD_PHCORP_PIN:
-        sd->lock_pin_info->type = UIM_PIN_ID_HIDDEN_KEY;
-        break;
-    case OFONO_SIM_PASSWORD_PHSP_PIN:
-        sd->lock_pin_info->type = UIM_PIN_ID_UNIVERSAL;
-        break;
-    }
-    sd->lock_pin_info->pin_len = strlen(passwd);
-    if (passwd == NULL) {
-        ofono_error(" lock pin is NULL ");
-        return ;
-    } else {
-        strncpy(sd->lock_pin_info->pin, passwd, sd->lock_pin_info->pin_len);
-    }
+    DBG("[%s] %s", sd->modemPath, __func__);
 
-    status = mmclient_sim_set_pin_protection(sd->sim_handle, sd->lock_pin_info);
+    lock_pin_info.pin_operation = enable ? UIM_PIN_OPERATION_ENABLE : UIM_PIN_OPERATION_DISABLE;
+    lock_pin_info.type = clck_cpwd_fac[passwd_type];
+    lock_pin_info.pin_len = strlen(passwd);
+    strncpy(lock_pin_info.pin, passwd, sizeof(lock_pin_info.pin));
+
+    status = mmclient_sim_set_pin_protection(sd->sim_handle, &lock_pin_info);
+    DBG("[%s] %s status: %d", sd->modemPath, __func__, status);
 
     if (status == MMCLIENT_SUCCESS)
         CALLBACK_WITH_SUCCESS(cb, data);
@@ -326,7 +714,22 @@ static void qti_pin_enable(struct ofono_sim *sim,
         CALLBACK_WITH_FAILURE(cb, data);
 }
 
-void qti_mmclient_sim_cb_func_t(mmclient_sim_availability_t sim_avail, void* user_data)
+
+static void qti_sim_inserted_notify(struct ofono_sim *sim)
+{
+    struct sim_data *sd = ofono_sim_get_data(sim);
+
+    if (sd->sim_info.card_present) {
+        ofono_info("[%s] SIM card is present !", sd->modemPath);
+        ofono_sim_inserted_notify(sim, TRUE);
+    }
+    else {
+        ofono_info("[%s] SIM card is absent !", sd->modemPath);
+        ofono_sim_inserted_notify(sim, FALSE);
+    }
+}
+
+static void qti_mmclient_sim_cb_func_t(mmclient_sim_availability_t sim_avail, void* user_data)
 {
     struct ofono_sim *sim;
     struct sim_data *sd;
@@ -343,79 +746,51 @@ void qti_mmclient_sim_cb_func_t(mmclient_sim_availability_t sim_avail, void* use
     }
 
     DBG("[%s] SIM state (%u)", sd->modemPath, sim_avail);
-
-    switch (sim_avail) {
-    case MMCLIENT_SIM_ABSENT:
-        ofono_info("[%s] SIM card is absent !", sd->modemPath);
-        sd->card_present = false;
-        ofono_sim_inserted_notify(sim, FALSE);
-        break;
-
-    case MMCLIENT_SIM_PRESENT:
-    case MMCLIENT_SIM_READY:
-    case MMCLIENT_SIM_LOCKED_OUT:
-    case MMCLIENT_SIM_RESETTING:
-        ofono_info("[%s] SIM card is present !", sd->modemPath);
-        sd->card_present = true;
-        ofono_sim_inserted_notify(sim, TRUE);
-        break;
-
-    default:
-        ofono_error("[%s] %s: bad SIM state (%u)", sd->modemPath, __func__, sim_avail);
-        break;
+    if (qti_check_card_present(sd, sim_avail)) {
+        qti_sim_inserted_notify(sim);
     }
 }
 
-static void qti_store_sim_properties(mmclient_sim_properties_t *sim_properties, struct sim_data *sd)
+static gboolean qti_get_sim_properties_updates_cb(int result, gpointer user_data)
 {
-    if (sim_properties == NULL) {
-        DBG("[%s] sim_properties is NULL", sd->modemPath);
-        return;
+    struct qti_retry_data* retry_data = user_data;
+    struct ofono_sim *sim = (struct ofono_sim *)retry_data->data;
+    struct sim_data *data = ofono_sim_get_data(sim);
+
+    if (result == QTI_SUCCESS) {
+        DBG("[%s] sim properties update success", data->modemPath);
+
+        qti_sim_inserted_notify(sim);
+        __ofono_sim_recheck_pin(sim);
+    }
+    else {
+        DBG("[%s] sim properties update fails", data->modemPath);
     }
 
-    if (sim_properties->availability != MMCLIENT_SIM_READY) {
-        DBG("[%s] sim_properties data only valid when in MMCLIENT_SIM_READY state", sd->modemPath);
-        return;
-    }
-
-    {
-        strncpy(sd->sim_info.imsi, sim_properties->imsi, MMCLIENT_IMSI_LEN);
-        DBG("[%s] imsi %s", sd->modemPath, sd->sim_info.imsi);
-    }
-
-    {
-        strncpy(sd->sim_info.mcc, sim_properties->mcc, MMCLIENT_MCC_LEN);
-        DBG("[%s] mcc  %s", sd->modemPath, sd->sim_info.mcc);
-    }
-
-    {
-        strncpy(sd->sim_info.mnc,sim_properties->mnc, MMCLIENT_MNC_LEN);
-        DBG("[%s] mnc %s",sd->modemPath, sd->sim_info.mnc);
-    }
-
-    {
-        if (sd->sim_info.subscription_numbers != NULL) {
-            g_free(sd->sim_info.subscription_numbers);
-        }
-
-        sd->sim_info.subscription_numbers_len = sim_properties->subscription_numbers_len;
-        sd->sim_info.subscription_numbers = g_strndup(sim_properties->subscription_numbers,
-            sim_properties->subscription_numbers_len);
-
-        DBG("[%s]subscription %s", sd->modemPath, sd->sim_info.subscription_numbers);
-    }
-
-    {
-        if (sd->sim_info.pref_language != NULL)
-            g_free(sd->sim_info.pref_language);
-
-        sd->sim_info.pref_language_len= sim_properties->pref_language_len;
-        sd->sim_info.pref_language = g_strndup(sim_properties->pref_language,
-            sim_properties->pref_language_len);
-
-        DBG("[%s] pref_language %s", sd->modemPath, sd->sim_info.pref_language);
-    }
+    g_free(retry_data);
 }
+
+static gboolean qti_get_sim_properties_updates(gpointer user_data)
+{
+    struct ofono_sim *sim = (struct ofono_sim *)user_data;
+    struct sim_data *data = ofono_sim_get_data(sim);
+    struct qti_retry_data* sim_update_retry_data;
+
+    sim_update_retry_data = g_try_new0(struct qti_retry_data, 1);
+    sim_update_retry_data->retries = &(data->sim_get_properties_retries);
+    sim_update_retry_data->maxRetries = MAX_GET_SIM_PROPERTIES_RETRIES;
+    sim_update_retry_data->timeout = GET_SIM_PROPERTIES_RETRY_TIME_S;
+    sim_update_retry_data->func = qti_retrive_sim_properties;
+    sim_update_retry_data->cb = qti_get_sim_properties_updates_cb;
+    sim_update_retry_data->data = sim;
+    snprintf(sim_update_retry_data->name, sizeof(sim_update_retry_data->name),
+            "[%s] trying to get sim properties updates", data->modemPath);
+
+    qti_retry_method_invoke(sim_update_retry_data);
+
+    return FALSE;
+}
+
 
 static void qti_mmclient_sim_ind_cb_fn_t(mmclient_sim_properties_t *sim_properties, void *user_data)
 {
@@ -439,19 +814,19 @@ static void qti_mmclient_sim_ind_cb_fn_t(mmclient_sim_properties_t *sim_properti
     }
 
     DBG("[%s] qti_mmclient_sim_ind_cb_fn_t", sd->modemPath);
-    qti_store_sim_properties(sim_properties, sd);
+    g_idle_add(qti_get_sim_properties_updates, sim);
 }
 
 
-gboolean qti_get_sim_status_cb(int result, gpointer user_data)
+static gboolean qti_get_sim_status_cb(int result, gpointer user_data)
 {
     struct qti_retry_data* retry_data = user_data;
     struct ofono_sim *sim = (struct ofono_sim *)retry_data->data;
     struct sim_data *data = ofono_sim_get_data(sim);
 
     if (result == QTI_SUCCESS) {
-        DBG("[%s] sim availability=%d", data->modemPath, data->sim_info.availability);
-        qti_mmclient_sim_cb_func_t(data->sim_info.availability, sim);
+        DBG("[%s] sim card present=%d", data->modemPath, data->sim_info.card_present);
+        qti_sim_inserted_notify(sim);
     }
     else {
 
@@ -460,9 +835,7 @@ gboolean qti_get_sim_status_cb(int result, gpointer user_data)
     g_free(retry_data);
 }
 
-
-
-gboolean qti_register_sim_ind_cb(int result, gpointer user_data)
+static gboolean qti_register_sim_ind_cb(int result, gpointer user_data)
 {
     struct qti_retry_data* retry_data = user_data;
     struct ofono_sim *sim = (struct ofono_sim *)retry_data->data;
@@ -502,12 +875,7 @@ static gboolean qti_register_sim_ind(gpointer user_data)
     DBG("[%s]", data->modemPath);
 
     /* register the callback */
-    sim_valid_mask = MMCLIENT_SIM_CARD_PRESENT_MASK
-                   | MMCLIENT_SIM_IMSI_MASK
-                   | MMCLIENT_SIM_MCC_MASK
-                   | MMCLIENT_SIM_MNC_MASK
-                   | MMCLIENT_SUB_NUMBERS_MASK
-                   | MMCLIENT_PREF_LANG_MASK;
+    sim_valid_mask = MMCLIENT_PIN_REQUIRED_MASK | MMCLIENT_SIM_RETRIES_MASK;
 
     status = mmclient_sim_register_ind(data->sim_handle, qti_mmclient_sim_ind_cb_fn_t, sim_valid_mask, sim);
     DBG("[%s] mmclient_sim_register_ind status=%d ", data->modemPath, status);
@@ -519,8 +887,10 @@ static gboolean qti_register_sim_ind(gpointer user_data)
     return TRUE;
 }
 
+#define MAX_SIM_REGISTER_CALLBACK_RETRIES 5
+#define SIM_REGISTER_CALLBACK_RETRY_TIME_S 5
 
-gboolean get_sim_handle_cb(int result, gpointer user_data)
+static gboolean get_sim_handle_cb(int result, gpointer user_data)
 {
     struct qti_retry_data* retry_data = user_data;
     struct ofono_sim *sim = (struct ofono_sim *)retry_data->data;
@@ -557,7 +927,7 @@ static gboolean qti_get_sim_handler(gpointer user_data)
     data->sim_handle = mmclient_sim_get_srvc_hndl(data->nad_handle, qti_mmclient_sim_cb_func_t, sim);
 
     if(data->sim_handle != NULL) {
-        DBG("[%s] qti_sim_probe:  sim_handle=%p", data->modemPath, data->sim_handle);
+        DBG("[%s] qti_sim_probe: data_handl=%s sim_handle=%s", data->modemPath, data->nad_handle, data->sim_handle);
         return TRUE;
     }
     else {
@@ -566,6 +936,8 @@ static gboolean qti_get_sim_handler(gpointer user_data)
     }
 }
 
+#define MAX_SIM_HANDLE_RETRIES 20
+#define SIM_HANDLE_RETRY_TIME_S 5
 
 static gboolean qti_create_sim_handler(gpointer user_data)
 {
@@ -610,10 +982,16 @@ static int qti_sim_probe(struct ofono_sim *sim,
 {
     struct sim_data *data = g_new0(struct sim_data, 1);
     struct qti_data *qti_data = user_data;
-    data->modem = qti_data->modem;
+    int i;
+
     data->modemPath = ofono_modem_get_path(qti_data->modem);
     data->nad_handle = qti_data->nad_handle;
+
     DBG("[%s] qti_sim_probe:  nad_handle=%s", data->modemPath, data->nad_handle);
+
+    data->sim_info.passwd_state = OFONO_SIM_PASSWORD_INVALID;
+    for (i = 0; i < OFONO_SIM_PASSWORD_INVALID; i++)
+        data->sim_info.retries[i] = -1;
 
     ofono_sim_set_data(sim, data);
     g_idle_add(qti_sim_register, sim);
@@ -646,6 +1024,7 @@ static struct ofono_sim_driver driver = {
     .query_passwd_state     = qti_query_passwd_state,
     .query_pin_retries      = qti_query_pin_retries,
     .send_passwd            = qti_pin_send,
+    .change_passwd          = qti_pin_change,
     .reset_passwd           = qti_pin_send_puk,
     .lock                   = qti_pin_enable,
 };

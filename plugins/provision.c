@@ -36,6 +36,7 @@
 #include <ofono/gprs-provision.h>
 
 #include "mbpi.h"
+#define QTI_MODEM_ALLOW_DUPLICATE
 
 static int provision_get_settings(const char *mcc, const char *mnc,
 				const char *spn,
@@ -50,7 +51,11 @@ static int provision_get_settings(const char *mcc, const char *mnc,
 
 	DBG("Provisioning for MCC %s, MNC %s, SPN '%s'", mcc, mnc, spn);
 
-	apns = mbpi_lookup_apn(mcc, mnc, FALSE, &error);
+#ifdef QTI_MODEM_ALLOW_DUPLICATE
+        apns = mbpi_lookup_apn(mcc, mnc, TRUE, &error);
+#else
+        apns = mbpi_lookup_apn(mcc, mnc, FALSE, &error);
+#endif
 	if (apns == NULL) {
 		if (error != NULL) {
 			ofono_error("%s", error->message);

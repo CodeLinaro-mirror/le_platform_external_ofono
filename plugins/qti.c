@@ -72,6 +72,10 @@
 
 #define MAX_NAD_HANDLE_RETRIES 20
 #define NAD_HANDLE_RETRY_TIME_S 5
+#define MAX_INTERNET_CONTEXT_COUNT 2
+#define MAX_IMS_CONTEXT_COUNT 1
+#define MAX_MMS_CONTEXT_COUNT 0
+#define MAX_WAP_CONTEXT_COUNT 0
 
 static void qti_modem_exit(void);
 static void qti_modem_remove(struct ofono_modem *modem);
@@ -201,19 +205,21 @@ static int qti_get_nad_handle_status(struct ofono_modem *modem, mmclient_nad_ins
     mmclient_nad_status_t nad_status;
     DBG("[%s] %s", path, __func__);
 
-    handle =  mmclient_get_nad_handle(inst, cb_info);
-    if (handle == NULL) {
-        ofono_error("[%s] %s: can not get nad handle for instance: %d ", path, __func__, inst);
-        return -1;
-    } else {
-        DBG("[%s] get nad handle %p for instance: %d", path, handle, inst);
-        data->nad_inst = inst;
-        data->nad_handle = handle;
+    if (data->nad_handle == NULL) {
+        handle = mmclient_get_nad_handle(inst, cb_info);
+        if (handle == NULL) {
+            ofono_error("[%s] %s: can not get nad handle for instance: %d ", path, __func__, inst);
+            return -1;
+        } else {
+            DBG("[%s] get nad handle %s for instance: %d", path, handle, inst);
+            data->nad_inst = inst;
+            data->nad_handle = handle;
+        }
     }
 
-    status = mmclient_get_nad_status(handle, &nad_status);
+    status = mmclient_get_nad_status(data->nad_handle, &nad_status);
     if (status != MMCLIENT_SUCCESS) {
-        ofono_error("[%s] Can not get status for instance: %d ", path, inst);
+        ofono_error("[%s] Can not get status for instance: %d, nad_handle: %s", path, inst, data->nad_handle);
         return -1;
     }
 
@@ -427,8 +433,7 @@ static void qti_modem_pre_sim(struct ofono_modem *modem)
     const char *path = ofono_modem_get_path(modem);
 
     DBG("[%s] data->nad_handle=%p ", path, data->nad_handle);
-    struct ofono_sim * ofosim = ofono_sim_create(modem, 0, QTIMODEM, data);
-    data->sim = ofosim;
+    ofono_sim_create(modem, 0, QTIMODEM, data);
 }
 
 static void qti_modem_post_sim(struct ofono_modem *modem)
@@ -446,18 +451,46 @@ static void qti_modem_post_online(struct ofono_modem *modem)
     struct ofono_gprs *gprs;
     struct ofono_gprs_context *gc;
     const char *path = ofono_modem_get_path(modem);
+    int i, vendor;
 
     DBG("[%s] data->nad_handle=%p ", path, data->nad_handle);
 
-    data->netreg = ofono_netreg_create(modem, 0, QTIMODEM, data);
+    ofono_netreg_create(modem, 0, QTIMODEM, data);
     gprs = ofono_gprs_create(modem, 0, QTIMODEM, data);
-    gc = ofono_gprs_context_create(modem, 0, QTIMODEM, data);
-    if (gc) {
-        ofono_gprs_context_set_type(gc, OFONO_GPRS_CONTEXT_TYPE_INTERNET);
-        ofono_gprs_add_context(gprs, gc);
+    vendor = 0;
+
+    for (i = 0; i < MAX_INTERNET_CONTEXT_COUNT; i++) {
+        gc = ofono_gprs_context_create(modem, vendor ++, QTIMODEM, data);
+        if (gc) {
+            ofono_gprs_context_set_type(gc, OFONO_GPRS_CONTEXT_TYPE_INTERNET);
+            ofono_gprs_add_context(gprs, gc);
+        }
+    }
+    // create ims type context
+    for (i = 0; i < MAX_IMS_CONTEXT_COUNT; i++) {
+        gc = ofono_gprs_context_create(modem, vendor ++, QTIMODEM, data);
+        if (gc) {
+            ofono_gprs_context_set_type(gc, OFONO_GPRS_CONTEXT_TYPE_IMS);
+            ofono_gprs_add_context(gprs, gc);
+        }
+    }
+    // create mms type context
+    for (i = 0; i < MAX_MMS_CONTEXT_COUNT; i++) {
+        gc = ofono_gprs_context_create(modem, vendor ++, QTIMODEM, data);
+        if (gc) {
+            ofono_gprs_context_set_type(gc, OFONO_GPRS_CONTEXT_TYPE_MMS);
+            ofono_gprs_add_context(gprs, gc);
+        }
+    }
+    // create wap type context
+    for (i = 0; i < MAX_WAP_CONTEXT_COUNT; i++) {
+        gc = ofono_gprs_context_create(modem, vendor ++, QTIMODEM, data);
+        if (gc) {
+            ofono_gprs_context_set_type(gc, OFONO_GPRS_CONTEXT_TYPE_WAP);
+            ofono_gprs_add_context(gprs, gc);
+        }
     }
 }
-
 
 // return 0 for success
 static int qti_mmclient_lib_init()
@@ -486,7 +519,7 @@ static int create_modem(const char *type, int nad)
     struct ofono_modem *modem;
     char dev_name[64];
     int retval;
-    snprintf(dev_name, sizeof(dev_name), "NAD_%d", nad);
+    snprintf(dev_name, sizeof(dev_name), "NAD%d", nad);
     modem = ofono_modem_create(dev_name, type);
     if (modem == NULL) {
         ofono_error("ofono_modem_create failed for type %s for nad: %d", type, nad);

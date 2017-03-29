@@ -36,6 +36,7 @@
 #include <config.h>
 #endif
 
+#include <string.h>
 #include <ofono/log.h>
 #include <ofono/modem.h>
 #include <ofono/radio-settings.h>
@@ -46,7 +47,6 @@
 struct radio_settings_data {
     mmclient_nad_hndl_t nad_handle;
     mmclient_nw_reg_hndl_t reg_handle;
-    mmclient_nw_reg_radio_settings_t  radio_settings;
     const char *modemPath;
 };
 
@@ -54,24 +54,24 @@ static const struct qti_band_gsm_table {
     enum ofono_radio_band_gsm band_gsm;
     unsigned int band_qti;
 } qti_band_gsm_table[] = {
-    { OFONO_RADIO_BAND_GSM_ANY, 0x1 },
-    { OFONO_RADIO_BAND_GSM_850, 0x2 },
-    { OFONO_RADIO_BAND_GSM_900P, 0x4 },
-    { OFONO_RADIO_BAND_GSM_900E, 0x8 },
-    { OFONO_RADIO_BAND_GSM_1800, 0x10},
-    { OFONO_RADIO_BAND_GSM_1900, 0x20},
+    { OFONO_RADIO_BAND_GSM_ANY, MMCLIENT_NW_REG_GSM_BAND_ANY },
+    { OFONO_RADIO_BAND_GSM_850, MMCLIENT_NW_REG_GSM_BAND_850 },
+    { OFONO_RADIO_BAND_GSM_900P, MMCLIENT_NW_REG_GSM_BAND_900P },
+    { OFONO_RADIO_BAND_GSM_900E, MMCLIENT_NW_REG_GSM_BAND_900E },
+    { OFONO_RADIO_BAND_GSM_1800, MMCLIENT_NW_REG_GSM_BAND_1800},
+    { OFONO_RADIO_BAND_GSM_1900, MMCLIENT_NW_REG_GSM_BAND_1900},
 };
 
 static const struct qti_band_umts_table {
     enum ofono_radio_band_umts band_umts;
     unsigned int band_qti;
 } qti_band_umts_table[] = {
-    { OFONO_RADIO_BAND_UMTS_ANY, 0x1 },
-    { OFONO_RADIO_BAND_UMTS_850, 0x2 },
-    { OFONO_RADIO_BAND_UMTS_900, 0x4},
-    { OFONO_RADIO_BAND_UMTS_1700AWS,  0x8},
-    { OFONO_RADIO_BAND_UMTS_1900, 0x10 },
-    { OFONO_RADIO_BAND_UMTS_2100, 0x20},
+    { OFONO_RADIO_BAND_UMTS_ANY, MMCLIENT_NW_REG_UMTS_BAND_ANY},
+    { OFONO_RADIO_BAND_UMTS_850, MMCLIENT_NW_REG_UMTS_BAND_850 },
+    { OFONO_RADIO_BAND_UMTS_900, MMCLIENT_NW_REG_UMTS_BAND_900},
+    { OFONO_RADIO_BAND_UMTS_1700AWS,  MMCLIENT_NW_REG_UMTS_BAND_1700},
+    { OFONO_RADIO_BAND_UMTS_1900, MMCLIENT_NW_REG_UMTS_BAND_1900},
+    { OFONO_RADIO_BAND_UMTS_2100, MMCLIENT_NW_REG_UMTS_BAND_2100},
 };
 
 #define ARRAY_SIZE(x) (sizeof(x) / sizeof((x)[0]))
@@ -133,14 +133,16 @@ static void qti_query_rat_mode(struct ofono_radio_settings *rs,
             ofono_radio_settings_rat_mode_query_cb_t cb, void *data)
 {
     struct radio_settings_data *rsd = ofono_radio_settings_get_data(rs);
+    mmclient_nw_reg_radio_settings_t  radio_settings;
     enum ofono_radio_access_mode mode;
     mmclient_status_t status;
     DBG("[%s] %s", rsd->modemPath, __func__);
 
-    status =  mmclient_nw_reg_get_radio_settings(rsd->reg_handle, &(rsd->radio_settings));
+    status =  mmclient_nw_reg_get_radio_settings(rsd->reg_handle, &radio_settings);
 
-    if (status == MMCLIENT_SUCCESS) {
-        switch( rsd->radio_settings.tech_pref) {
+    if ((status == MMCLIENT_SUCCESS)
+            && (radio_settings.validity_mask & MMCLIENT_RADIO_SETTING_TECH_PREF_MASK)) {
+        switch( radio_settings.tech_pref) {
         case MMCLIENT_NW_REG_TECH_PREF_ANY:
             mode = OFONO_RADIO_ACCESS_MODE_ANY;
             break;
@@ -157,8 +159,10 @@ static void qti_query_rat_mode(struct ofono_radio_settings *rs,
             CALLBACK_WITH_FAILURE(cb, -1, data);
             return;
         }
+        DBG("[%s] %s rat_mode: %d", rsd->modemPath, __func__, mode);
         CALLBACK_WITH_SUCCESS(cb, mode, data);
     } else  {
+        ofono_error("[%s] %s can not get rat_mode", rsd->modemPath, __func__);
         CALLBACK_WITH_FAILURE(cb, -1, data);
     }
 }
@@ -169,27 +173,35 @@ static void qti_set_rat_mode(struct ofono_radio_settings *rs,
                 void *data)
 {
     struct radio_settings_data *rsd = ofono_radio_settings_get_data(rs);
+    mmclient_nw_reg_radio_settings_t  radio_settings;
     mmclient_status_t status;
 
     DBG("[%s] %s", rsd->modemPath, __func__);
+
+    memset(&radio_settings, 0, sizeof(radio_settings));
+
     switch (mode) {
     case OFONO_RADIO_ACCESS_MODE_ANY:
-        rsd->radio_settings.tech_pref = MMCLIENT_NW_REG_TECH_PREF_ANY;
+        radio_settings.tech_pref = MMCLIENT_NW_REG_TECH_PREF_ANY;
         break;
 
     case OFONO_RADIO_ACCESS_MODE_GSM:
-        rsd->radio_settings.tech_pref = MMCLIENT_NW_REG_TECH_PREF_GSM;
+        radio_settings.tech_pref = MMCLIENT_NW_REG_TECH_PREF_GSM;
         break;
 
     case OFONO_RADIO_ACCESS_MODE_UMTS:
-        rsd->radio_settings.tech_pref = MMCLIENT_NW_REG_TECH_PREF_UMTS;
+        radio_settings.tech_pref = MMCLIENT_NW_REG_TECH_PREF_UMTS;
         break;
 
     case OFONO_RADIO_ACCESS_MODE_LTE:
-        rsd->radio_settings.tech_pref = MMCLIENT_NW_REG_TECH_PREF_LTE;
+        radio_settings.tech_pref = MMCLIENT_NW_REG_TECH_PREF_LTE;
         break;
     }
-    status = mmclient_nw_reg_set_radio_settings(rsd->reg_handle, &(rsd->radio_settings));
+
+    radio_settings.validity_mask = MMCLIENT_RADIO_SETTING_TECH_PREF_MASK;
+
+    status = mmclient_nw_reg_set_radio_settings(rsd->reg_handle, &(radio_settings));
+    DBG("[%s] %s mmclient_nw_reg_set_radio_settings. status: %d", rsd->modemPath, __func__, status);
     if (status == MMCLIENT_SUCCESS)
         CALLBACK_WITH_SUCCESS(cb, data);
     else
@@ -201,18 +213,24 @@ static void qti_query_band(struct ofono_radio_settings *rs,
 {
 
     struct radio_settings_data *rsd = ofono_radio_settings_get_data(rs);
+    mmclient_nw_reg_radio_settings_t  radio_settings;
 
     enum ofono_radio_band_gsm band_gsm;
     enum ofono_radio_band_umts band_umts;
     mmclient_status_t status;
 
     DBG("[%s] %s", rsd->modemPath, __func__);
-    status =  mmclient_nw_reg_get_radio_settings(rsd->reg_handle, &(rsd->radio_settings));
-    if (status == MMCLIENT_SUCCESS) {
-        band_gsm = band_gsm_from_qti(rsd->radio_settings.gsm_band);
-        band_umts = band_umts_from_qti(rsd->radio_settings.umts_band);
+    status =  mmclient_nw_reg_get_radio_settings(rsd->reg_handle, &radio_settings);
+
+    if ((status == MMCLIENT_SUCCESS)
+            && (radio_settings.validity_mask & MMCLIENT_RADIO_SETTING_GSM_BAND_MASK)
+            && (radio_settings.validity_mask & MMCLIENT_RADIO_SETTING_UMTS_BAND_MASK)) {
+        band_gsm = band_gsm_from_qti(radio_settings.gsm_band);
+        band_umts = band_umts_from_qti(radio_settings.umts_band);
+        DBG("[%s] %s band_gsm: %d, band_umts: %d", rsd->modemPath, __func__, band_gsm, band_umts);
         CALLBACK_WITH_SUCCESS(cb, band_gsm, band_umts, data);
     } else {
+        ofono_error("[%s] %s failed to get band_gsm, band_umts", rsd->modemPath, __func__, band_gsm, band_umts);
         CALLBACK_WITH_FAILURE(cb, -1, -1, data);
     }
 }
@@ -224,21 +242,27 @@ static void qti_set_band(struct ofono_radio_settings *rs,
                     void *data)
 {
     struct radio_settings_data *rsd = ofono_radio_settings_get_data(rs);
+    mmclient_nw_reg_radio_settings_t  radio_settings;
     mmclient_status_t status;
-    DBG("[%s] %s", rsd->modemPath, __func__);
-    DBG(" band_gsm: %d, band_umts: %d", band_gsm, band_umts);
-    rsd->radio_settings.gsm_band = band_gsm_to_qti(band_gsm);
-    DBG(" rsd->radio_settings.gsm_band: %d", rsd->radio_settings.gsm_band);
 
-    if (!(rsd->radio_settings.gsm_band))
+    DBG("[%s] %s band_gsm: %d, band_umts: %d", rsd->modemPath, __func__, band_gsm, band_umts);
+
+    memset(&radio_settings, 0, sizeof(radio_settings));
+
+    radio_settings.gsm_band = band_gsm_to_qti(band_gsm);
+    DBG("[%s] %s radio_settings.gsm_band(mm): %d", rsd->modemPath, __func__, radio_settings.gsm_band);
+
+    if (!(radio_settings.gsm_band))
         goto error;
-    rsd->radio_settings.umts_band = band_umts_to_qti(band_umts);
-    DBG(" rsd->radio_settings.umts_band: %d", rsd->radio_settings.umts_band);
-    if (!(rsd->radio_settings.umts_band))
+    radio_settings.umts_band = band_umts_to_qti(band_umts);
+    DBG("[%s] %s radio_settings.umts_band(mm): %d", rsd->modemPath, __func__, radio_settings.umts_band);
+    if (!(radio_settings.umts_band))
         goto error;
 
-    status = mmclient_nw_reg_set_radio_settings(rsd->reg_handle, &(rsd->radio_settings));
-    DBG("mmclient_nw_reg_set_radio_settings. status: %d", status);
+    radio_settings.validity_mask = MMCLIENT_RADIO_SETTING_GSM_BAND_MASK | MMCLIENT_RADIO_SETTING_UMTS_BAND_MASK;
+
+    status = mmclient_nw_reg_set_radio_settings(rsd->reg_handle, &radio_settings);
+    DBG("[%s] %s mmclient_nw_reg_set_radio_settings. status: %d", rsd->modemPath, __func__, status);
     if (status != MMCLIENT_SUCCESS)
         goto error;
 
@@ -306,12 +330,11 @@ static struct ofono_radio_settings_driver driver = {
     .name           = QTIMODEM,
     .probe          = qti_radio_settings_probe,
     .remove         = qti_radio_settings_remove,
-/* Not supported in this release
     .query_rat_mode  = qti_query_rat_mode,
     .set_rat_mode    = qti_set_rat_mode,
     .query_band      = qti_query_band,
     .set_band        = qti_set_band,
-*/
+
 };
 
 void qti_radio_settings_init(void)
