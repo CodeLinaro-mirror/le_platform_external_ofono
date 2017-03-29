@@ -62,14 +62,11 @@
 #include <drivers/qtimodem/qtimodem.h>
 
 
-#define PATH_NAD_0  "NAD_0"
-#define PATH_NAD_1  "NAD_1"
-#define PATH_NAD_2  "NAD_2"
-//#define MMCLIB_PATH "libmdmmgr_client.so"
-#define MMCLIB_PATH "libmdmmgr_client.so.0"
+#define PATH_NAD_0  "NAD0"
+#define PATH_NAD_1  "NAD1"
+#define PATH_NAD_2  "NAD2"
 
 #define QTI_MMCLIENT_RETRY_S 10
-
 #define MAX_NAD_STATUS_RETRIES 20
 #define NAD_STATUS_RETRY_TIME_S 5
 
@@ -78,61 +75,6 @@
 
 static void qti_modem_exit(void);
 static void qti_modem_remove(struct ofono_modem *modem);
-
-static char* mmclient_func_name_list[] =
-{
-    MMCLIENT_INIT,
-    MMCLIENT_GET_NUM_NAD_INSTANCES,
-    MMCLIENT_GET_NAD_HANDLE,
-    MMCLIENT_RELEASE_NAD_HANDLE,
-    MMCLIENT_GET_NAD_STATUS,
-
-    MMCLIENT_DATA_GET_SRVC_HNDL,
-    MMCLIENT_DATA_START_CALL,
-    MMCLIENT_DATA_STOP_CALL,
-    MMCLIENT_DATA_GET_CALL_INFO,
-    MMCLIENT_DATA_RELEASE_SRVC_HNDL,
-    MMCLIENT_DATA_GET_CALL_END_REASON,
-    MMCLIENT_DATA_GET_CURRENT_BEARER_TECH,
-
-    MMCLIENT_PROFILE_QUERY,
-    MMCLIENT_PROFILE_CREATE,
-    MMCLIENT_PROFILE_DELETE,
-    MMCLIENT_PROFILE_MODIFY,
-    MMCLIENT_PROFILE_SET_INITIAL_ATTACH,
-
-    MMCLIENT_BANDWIDTH_REGISTER_IND,
-    MMCLIENT_BANDWIDTH_QUERY,
-
-    MMCLIENT_ATTACH_GET_STATUS,
-    MMCLIENT_ATTACH_SET_ATTACH,
-
-    MMCLIENT_NW_REG_GET_SRVC_HNDL,
-    MMCLIENT_NW_REG_RELEASE_SRVC_HNDL,
-    MMCLIENT_NW_REG_PROPERTIES_REGISTER_IND,
-    MMCLIENT_NW_REG_GET_PROPERTIES,
-    MMCLIENT_NW_REG_REGISTER_NETWORK,
-    MMCLIENT_NW_REG_GET_OPERATOR,
-    MMCLIENT_NW_REG_SCAN_OPERATORS,
-    MMCLIENT_NW_REG_GET_RADIO_SETTINGS,
-    MMCLIENT_NW_REG_SET_RADIO_SETTINGS,
-
-    MMCLIENT_SIM_GET_SRVC_HNDL,
-    MMCLIENT_SIM_RELEASE_SRVC_HNDL,
-    MMCLIENT_SIM_ENTER_PIN,
-    MMCLIENT_SIM_RESET_PIN,
-    MMCLIENT_SIM_SET_PIN_PROTECTION,
-    MMCLIENT_SIM_GET_PROPERTIES,
-    MMCLIENT_SIM_REGISTER_IND
-};
-
-static GHashTable* mmclient_func_name_hash;
-
-void* get_func_mmclient(char* name)
-{
-    return g_hash_table_lookup(mmclient_func_name_hash, name);
-}
-
 gboolean qti_retry_method(gpointer user_data)
 {
     struct qti_retry_data *retry_data = (struct qti_retry_data *)user_data;
@@ -259,8 +201,7 @@ static int qti_get_nad_handle_status(struct ofono_modem *modem, mmclient_nad_ins
     mmclient_nad_status_t nad_status;
     DBG("[%s] %s", path, __func__);
 
-    handle = MMCLIENT_FUNC_INVOKE(qti_mmclient_get_nad_handle,
-                                  MMCLIENT_GET_NAD_HANDLE)(inst, cb_info);
+    handle =  mmclient_get_nad_handle(inst, cb_info);
     if (handle == NULL) {
         ofono_error("[%s] %s: can not get nad handle for instance: %d ", path, __func__, inst);
         return -1;
@@ -270,7 +211,7 @@ static int qti_get_nad_handle_status(struct ofono_modem *modem, mmclient_nad_ins
         data->nad_handle = handle;
     }
 
-    status = MMCLIENT_FUNC_INVOKE(qti_mmclient_get_nad_status, MMCLIENT_GET_NAD_STATUS)(handle, &nad_status);
+    status = mmclient_get_nad_status(handle, &nad_status);
     if (status != MMCLIENT_SUCCESS) {
         ofono_error("[%s] Can not get status for instance: %d ", path, inst);
         return -1;
@@ -361,8 +302,7 @@ static int qti_modem_disable(struct ofono_modem *modem)
 
     DBG("Disable Qti Modem : [%s]", path);
 
-    status = MMCLIENT_FUNC_INVOKE(qti_mmclient_release_nad_handle,
-                                  MMCLIENT_RELEASE_NAD_HANDLE)(data->nad_handle);
+    status = mmclient_release_nad_handle(data->nad_handle);
     if (status == MMCLIENT_FAILURE) {
         ofono_error("[%s] qti_modem_disable: failed to release NAD handle" , path);
         return -EINPROGRESS;
@@ -417,8 +357,7 @@ static mmclient_status_t qti_get_nad_status(struct ofono_modem *modem)
     struct qti_data *qti_data = ofono_modem_get_data(modem);
     mmclient_status_t status;
 
-    status = MMCLIENT_FUNC_INVOKE(qti_mmclient_get_nad_status, MMCLIENT_GET_NAD_STATUS)(
-                  qti_data->nad_handle, &(qti_data->nad_status));
+    status = mmclient_get_nad_status(qti_data->nad_handle, &(qti_data->nad_status));
     if (status == MMCLIENT_SUCCESS) {
         DBG("[%s] successfully mmclient_get_nad_status. status: %d", path, qti_data->nad_status);
     }
@@ -521,47 +460,14 @@ static void qti_modem_post_online(struct ofono_modem *modem)
 
 
 // return 0 for success
-static int qti_get_mmclient_func_list(gchar *filename)
-{
-    int retVal = -1; // default to error
-    size_t i;
-    void* handle;
-    void* func;
-
-    mmclient_func_name_hash = g_hash_table_new(g_str_hash, g_str_equal);
-    handle = dlopen(filename, RTLD_NOW);
-    if (handle == NULL) {
-        ofono_error("Can't load %s: %s", filename, dlerror());
-        return retVal;
-    }
-
-    for (i = 0; i < sizeof(mmclient_func_name_list) / sizeof(char *); i ++) {
-        func = dlsym(handle, mmclient_func_name_list[i]);
-        if (func == NULL) {
-            ofono_error("Can't load symbol: %s", dlerror());
-        }
-        g_hash_table_insert(mmclient_func_name_hash, mmclient_func_name_list[i], func);
-    }
-
-    return 0;
-}
-
-// return 0 for success
 static int qti_mmclient_lib_init()
 {
     int retVal;
     mmclient_status_t status;
-    // load the handles of the mmclient functions
-    ofono_info("%s: mmclient initialized: %s", __func__, MMCLIB_PATH);
-    retVal = qti_get_mmclient_func_list(MMCLIB_PATH);
-    if (retVal != 0) {
-        ofono_error("qti_mmclient_lib_init: mmclient library loading error");
-        return retVal;
-    }
 
     // mmclient init, wait for infinite
     while (true) {
-        status = MMCLIENT_FUNC_INVOKE(qti_mmclient_init, MMCLIENT_INIT)();
+        status = mmclient_init();
         if (status == MMCLIENT_FAILURE) {
             ofono_error("qti_mmclient_lib_init: mmclient init failure");
             g_usleep (QTI_MMCLIENT_RETRY_S * G_USEC_PER_SEC);
@@ -637,8 +543,7 @@ static int qti_modem_init(void)
 
     // get number of NADs, wait for infinite
     while (true) {
-        status = MMCLIENT_FUNC_INVOKE(qti_mmclient_get_num_nad_instances,
-                         MMCLIENT_GET_NUM_NAD_INSTANCES)(&num_nads);
+        status = mmclient_get_num_nad_instances(&num_nads);
         if(status == MMCLIENT_FAILURE) {
             ofono_error("%s: Can not invoke mmclient_get_num_nad_instances", __func__);
             g_usleep (QTI_MMCLIENT_RETRY_S * G_USEC_PER_SEC);

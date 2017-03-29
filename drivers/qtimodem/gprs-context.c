@@ -207,8 +207,7 @@ static gboolean qti_start_data_call(gpointer user_data)
 
     DBG("[%s]", gcd->modemPath);
 
-    status = MMCLIENT_FUNC_INVOKE(qti_mmclient_data_start_call,
-                           MMCLIENT_DATA_START_CALL)(gcd->data_handle, &(gcd->call_params));
+    status = mmclient_data_start_call(gcd->data_handle, &(gcd->call_params));
 
     if (status == MMCLIENT_SUCCESS) {
         DBG("[%s] start data call return OK ", gcd->modemPath);
@@ -330,8 +329,7 @@ static gboolean qti_disconnet_data_call(gpointer user_data)
 
     DBG("[%s]", gcd->modemPath);
 
-    status = MMCLIENT_FUNC_INVOKE(qti_mmclient_data_stop_call,
-                                  MMCLIENT_DATA_STOP_CALL)(gcd->data_handle);
+    status = mmclient_data_stop_call(gcd->data_handle);
 
     if (status == MMCLIENT_SUCCESS) {
         DBG("[%s] calling stop call OK ", gcd->modemPath);
@@ -423,8 +421,7 @@ static gboolean qti_get_data_call_info(gpointer user_data)
 
     DBG("[%s]", gcd->modemPath);
 
-    status = MMCLIENT_FUNC_INVOKE(qti_mmclient_data_get_call_info,
-                                  MMCLIENT_DATA_GET_CALL_INFO)(gcd->data_handle, &gcd->call_info);
+    status = mmclient_data_get_call_info(gcd->data_handle, &gcd->call_info);
 
     if (status == MMCLIENT_SUCCESS) {
         DBG("[%s] get data call info return OK ", gcd->modemPath);
@@ -514,8 +511,7 @@ static gboolean qti_get_data_call_disconnect_reason(gpointer user_data)
 
     DBG("[%s]", gcd->modemPath);
 
-    status = MMCLIENT_FUNC_INVOKE(qti_mmclient_data_get_call_end_reason,
-                    MMCLIENT_DATA_GET_CALL_END_REASON)(gcd->data_handle, &(gcd->ce));
+    status = mmclient_data_get_call_end_reason(gcd->data_handle, &(gcd->ce));
 
     if (status == MMCLIENT_SUCCESS) {
         DBG("[%s] get data call disconnect reason return OK ", gcd->modemPath);
@@ -667,8 +663,7 @@ static gboolean qti_get_data_handler(gpointer user_data)
     struct ofono_gprs_context *gc = user_data;
     struct gprs_context_data *gcd = ofono_gprs_context_get_data(gc);
 
-    gcd->data_handle = MMCLIENT_FUNC_INVOKE(qti_mmclient_data_get_srvc_hndl,
-                      MMCLIENT_DATA_GET_SRVC_HNDL)(gcd->nad_handle, qti_mmclient_data_cb_func_t, gc);
+    gcd->data_handle = mmclient_data_get_srvc_hndl(gcd->nad_handle, qti_mmclient_data_cb_func_t, gc);
 
     if (gcd->data_handle != NULL) {
         DBG("[%s] get data handle OK ", gcd->modemPath);
@@ -758,8 +753,7 @@ static void qti_gprs_context_remove(struct ofono_gprs_context *gc)
     mmclient_status_t status;
 
     // release the data handler
-    status = MMCLIENT_FUNC_INVOKE(qti_mmclient_data_release_srvc_hndl,
-                                   MMCLIENT_DATA_RELEASE_SRVC_HNDL)(data->nad_handle);
+    status = mmclient_data_release_srvc_hndl(data->nad_handle);
     DBG("mmclient_data_release_srvc_hndl: status: %d", status);
 
     if (status != MMCLIENT_SUCCESS) {

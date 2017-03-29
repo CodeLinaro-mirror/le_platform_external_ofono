@@ -137,8 +137,7 @@ static void qti_query_rat_mode(struct ofono_radio_settings *rs,
     mmclient_status_t status;
     DBG("[%s] %s", rsd->modemPath, __func__);
 
-    status =  MMCLIENT_FUNC_INVOKE(qti_mmclient_nw_reg_get_radio_settings,
-            MMCLIENT_NW_REG_GET_RADIO_SETTINGS)(rsd->reg_handle, &(rsd->radio_settings));
+    status =  mmclient_nw_reg_get_radio_settings(rsd->reg_handle, &(rsd->radio_settings));
 
     if (status == MMCLIENT_SUCCESS) {
         switch( rsd->radio_settings.tech_pref) {
@@ -190,8 +189,7 @@ static void qti_set_rat_mode(struct ofono_radio_settings *rs,
         rsd->radio_settings.tech_pref = MMCLIENT_NW_REG_TECH_PREF_LTE;
         break;
     }
-    status = MMCLIENT_FUNC_INVOKE(qti_mmclient_nw_reg_set_radio_settings,
-            MMCLIENT_NW_REG_SET_RADIO_SETTINGS)(rsd->reg_handle, &(rsd->radio_settings));
+    status = mmclient_nw_reg_set_radio_settings(rsd->reg_handle, &(rsd->radio_settings));
     if (status == MMCLIENT_SUCCESS)
         CALLBACK_WITH_SUCCESS(cb, data);
     else
@@ -209,8 +207,7 @@ static void qti_query_band(struct ofono_radio_settings *rs,
     mmclient_status_t status;
 
     DBG("[%s] %s", rsd->modemPath, __func__);
-    status =  MMCLIENT_FUNC_INVOKE(qti_mmclient_nw_reg_get_radio_settings,
-                       MMCLIENT_NW_REG_GET_RADIO_SETTINGS)(rsd->reg_handle, &(rsd->radio_settings));
+    status =  mmclient_nw_reg_get_radio_settings(rsd->reg_handle, &(rsd->radio_settings));
     if (status == MMCLIENT_SUCCESS) {
         band_gsm = band_gsm_from_qti(rsd->radio_settings.gsm_band);
         band_umts = band_umts_from_qti(rsd->radio_settings.umts_band);
@@ -240,8 +237,7 @@ static void qti_set_band(struct ofono_radio_settings *rs,
     if (!(rsd->radio_settings.umts_band))
         goto error;
 
-    status = MMCLIENT_FUNC_INVOKE(qti_mmclient_nw_reg_set_radio_settings,
-             MMCLIENT_NW_REG_SET_RADIO_SETTINGS)(rsd->reg_handle, &(rsd->radio_settings));
+    status = mmclient_nw_reg_set_radio_settings(rsd->reg_handle, &(rsd->radio_settings));
     DBG("mmclient_nw_reg_set_radio_settings. status: %d", status);
     if (status != MMCLIENT_SUCCESS)
         goto error;
@@ -281,8 +277,7 @@ static int qti_radio_settings_probe(struct ofono_radio_settings *rs,
         data->reg_handle= qti_data->reg_handle;
         DBG("[%s] %s reg_handle: %p", data->modemPath, __func__, data->reg_handle);
     } else {
-        data->reg_handle = MMCLIENT_FUNC_INVOKE(qti_mmclient_nw_reg_get_srvc_hndl,
-                             MMCLIENT_NW_REG_GET_SRVC_HNDL)(data->nad_handle, rs);
+        data->reg_handle = mmclient_nw_reg_get_srvc_hndl(data->nad_handle, rs);
         if (data->reg_handle == NULL) {
             ofono_error("[%s] %s: failed to get reg handle", data->modemPath, __func__);
             return -1;

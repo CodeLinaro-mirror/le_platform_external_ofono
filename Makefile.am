@@ -622,7 +622,7 @@ src_ofonod_SOURCES = $(builtin_sources) $(gatchat_sources) src/ofono.ver \
 src_ofonod_LDADD = gdbus/libgdbus-internal.la $(builtin_libadd) \
 			@GLIB_LIBS@ @DBUS_LIBS@ -ldl
 
-src_ofonod_LDFLAGS = -Wl,--export-dynamic \
+src_ofonod_LDFLAGS = -lmdmmgr_client -Wl,--export-dynamic \
 				-Wl,--version-script=$(srcdir)/src/ofono.ver
 
 BUILT_SOURCES = $(local_headers) src/builtin.h

@@ -194,8 +194,7 @@ static void qti_registration_status(struct ofono_netreg *netreg,
             DBG("[%s] %s The earlier update from Modem Manager can not be used since nw_reg_properties.status is unknown", data->modemPath, __func__);
         }
     }
-    status = MMCLIENT_FUNC_INVOKE(qti_mmclient_nw_reg_get_operator,
-                MMCLIENT_NW_REG_GET_OPERATOR)(data->reg_handle,&(reg_properties));
+    status = mmclient_nw_reg_get_operator(data->reg_handle,&(reg_properties));
     if (status != MMCLIENT_SUCCESS) {
         ofono_error("[%s] %s: failed to invoke mmclient_nw_reg_get_operator", data->modemPath, __func__);
         CALLBACK_WITH_FAILURE(cb, -1, -1, -1, -1, user_data);
@@ -219,8 +218,7 @@ static void qti_current_operator(struct ofono_netreg *netreg, ofono_netreg_opera
     mmclient_nw_reg_properties_t reg_properties;
     mmclient_status_t status;
     DBG("[%s] %s", data->modemPath, __func__);
-    status = MMCLIENT_FUNC_INVOKE(qti_mmclient_nw_reg_get_operator,
-             MMCLIENT_NW_REG_GET_OPERATOR)(data->reg_handle,&(reg_properties));
+    status = mmclient_nw_reg_get_operator(data->reg_handle,&(reg_properties));
     if (status != MMCLIENT_SUCCESS) {
         ofono_error("[%s] %s: failed to invoke mmclient_nw_reg_get_operator", data->modemPath, __func__);
         CALLBACK_WITH_FAILURE(cb, NULL, user_data);
@@ -260,8 +258,7 @@ int qti_get_operator(struct ofono_netreg *netreg, char* operator_name, size_t si
     }
 
     for (retry = 0; retry < MAX_GET_OPERATOR_RETRIES; retry ++) {
-        status = MMCLIENT_FUNC_INVOKE(qti_mmclient_nw_reg_get_operator,
-                MMCLIENT_NW_REG_GET_OPERATOR)(data->reg_handle,&(reg_properties));
+        status = mmclient_nw_reg_get_operator(data->reg_handle,&(reg_properties));
         if ((status == MMCLIENT_SUCCESS) && (strlen(reg_properties.operator_name) > 0)) {
             DBG("[%s] %s retrieve operator from MM: %s", data->modemPath, __func__, operator_name);
             strncpy(operator_name, reg_properties.operator_name, size);
@@ -285,8 +282,7 @@ static void qti_list_operators(struct ofono_netreg *netreg,\
     mmclient_status_t status;
     mmclient_nw_reg_properties_t  *reg_properties_array;
     DBG("[%s] %s", data->modemPath, __func__);
-    status = MMCLIENT_FUNC_INVOKE(qti_mmclient_nw_reg_scan_operators,
-                MMCLIENT_NW_REG_SCAN_OPERATORS)(data->reg_handle, reg_properties_array, num_operators);
+    status = mmclient_nw_reg_scan_operators(data->reg_handle, reg_properties_array, num_operators);
     DBG("found %d operators", *num_operators);
     if (status == MMCLIENT_SUCCESS) {
         struct ofono_network_operator *list = g_try_new0(struct ofono_network_operator, *num_operators);
@@ -361,8 +357,7 @@ static void qti_register_auto(struct ofono_netreg *netreg,
     network_info->system_sel_pref = MMCLIENT_NW_REG_SEL_PREF_AUTO;
     strncpy(network_info->mcc, data->nw_reg_properties.mcc, MMCLIENT_MCC_LEN);
     strncpy(network_info->mnc, data->nw_reg_properties.mnc, MMCLIENT_MNC_LEN);
-    status = MMCLIENT_FUNC_INVOKE(qti_mmclient_nw_reg_register_network,
-            MMCLIENT_NW_REG_REGISTER_NETWORK)(data->reg_handle, network_info);
+    status = mmclient_nw_reg_register_network(data->reg_handle, network_info);
     if (status == MMCLIENT_SUCCESS)
         CALLBACK_WITH_SUCCESS(cb, user_data);
     else
@@ -384,8 +379,7 @@ static void qti_register_manual(struct ofono_netreg *netreg,
     strncpy(network_info->mcc, data->nw_reg_properties.mcc, MMCLIENT_MCC_LEN);
     strncpy(network_info->mnc, data->nw_reg_properties.mnc, MMCLIENT_MNC_LEN);
 
-    status = MMCLIENT_FUNC_INVOKE(qti_mmclient_nw_reg_register_network,
-                          MMCLIENT_NW_REG_REGISTER_NETWORK)(data->reg_handle, network_info);
+    status = mmclient_nw_reg_register_network(data->reg_handle, network_info);
     if (status == MMCLIENT_SUCCESS)
         CALLBACK_WITH_SUCCESS(cb, user_data);
     else
@@ -421,8 +415,7 @@ static void qti_signal_strength(struct ofono_netreg *netreg,
     mmclient_nw_reg_properties_t reg_properties;
     DBG("[%s] %s", data->modemPath, __func__);
 
-    status = MMCLIENT_FUNC_INVOKE(qti_mmclient_nw_reg_get_operator,
-                    MMCLIENT_NW_REG_GET_OPERATOR)(data->reg_handle,&reg_properties);
+    status = mmclient_nw_reg_get_operator(data->reg_handle,&reg_properties);
     if (status != MMCLIENT_SUCCESS) {
         ofono_error("[%s] %s: failed to invoke mmclient_nw_reg_get_operator",
                          data->modemPath, __func__);
@@ -474,8 +467,7 @@ static int qti_netreg_probe(struct ofono_netreg *netreg,
         data->reg_handle = qti_data->reg_handle;
         DBG("[%s] %s reg_handle: %p netreg: %p", data->modemPath, __func__, data->reg_handle, netreg);
     } else {
-        data->reg_handle = MMCLIENT_FUNC_INVOKE(qti_mmclient_nw_reg_get_srvc_hndl,
-                           MMCLIENT_NW_REG_GET_SRVC_HNDL)(data->nad_handle, NULL);
+        data->reg_handle = mmclient_nw_reg_get_srvc_hndl(data->nad_handle, NULL);
         if (data->reg_handle == NULL) {
             ofono_error("[%s] %s: failed to get reg handler", data->modemPath, __func__);
             return -1;
@@ -484,8 +476,7 @@ static int qti_netreg_probe(struct ofono_netreg *netreg,
         DBG("[%s] %s reg_handle: %p netreg: %p", data->modemPath, __func__, data->reg_handle, netreg);
     }
     DBG("[%s] %s reg_handle: %p netreg: %p", data->modemPath, __func__, data->reg_handle, netreg);
-    status = MMCLIENT_FUNC_INVOKE(qti_mmclient_nw_reg_properties_register_ind,
-            MMCLIENT_NW_REG_PROPERTIES_REGISTER_IND)(data->reg_handle,
+    status = mmclient_nw_reg_properties_register_ind(data->reg_handle,
             qti_mmclient_nw_reg_ind_cb_fn_t, valid_mask, netreg);
 
     if (status == MMCLIENT_FAILURE) {
@@ -503,8 +494,7 @@ static void qti_netreg_remove(struct ofono_netreg *netreg)
     mmclient_status_t status;
     DBG("[%s] %s", data->modemPath, __func__);
     ofono_netreg_set_data(netreg, NULL);
-    status = MMCLIENT_FUNC_INVOKE(qti_mmclient_nw_reg_release_srvc_hndl,
-                                  MMCLIENT_NW_REG_RELEASE_SRVC_HNDL)(data->reg_handle);
+    status = mmclient_nw_reg_release_srvc_hndl(data->reg_handle);
     if (status == MMCLIENT_FAILURE)
         ofono_error("[%s] %s: Failed to release  reg handler", data->modemPath, __func__);
     g_free(data);

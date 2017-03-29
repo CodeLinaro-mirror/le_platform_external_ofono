@@ -92,8 +92,7 @@ static gboolean qti_retrive_sim_properties(gpointer user_data)
 
     DBG("[%s]", data->modemPath);
 
-    status = MMCLIENT_FUNC_INVOKE(qti_mmclient_sim_get_properties,
-                 MMCLIENT_SIM_GET_PROPERTIES)(data->sim_handle, &(data->sim_info));
+    status = mmclient_sim_get_properties(data->sim_handle, &(data->sim_info));
     DBG("[%s] mmclient_sim_get_properties status=%d ", data->modemPath, status);
     if (status == MMCLIENT_SUCCESS) {
         DBG("[%s] Succeeded calling mmclient_sim_get_properties", data->modemPath);
@@ -256,8 +255,7 @@ static void qti_pin_send(struct ofono_sim * sim, const char * passwd, ofono_sim_
     sd->enter_pin_info->pin_len = strlen(passwd);
     strncpy(sd->enter_pin_info->pin, passwd, sd->enter_pin_info->pin_len);
 
-    status = MMCLIENT_FUNC_INVOKE(qti_mmclient_sim_enter_pin,
-                                  MMCLIENT_SIM_ENTER_PIN)(sd->sim_handle, sd->enter_pin_info);
+    status = mmclient_sim_enter_pin(sd->sim_handle, sd->enter_pin_info);
 
     if (status == MMCLIENT_SUCCESS)
         CALLBACK_WITH_SUCCESS(cb, data);
@@ -277,8 +275,7 @@ static void qti_pin_send_puk(struct ofono_sim *sim, const char *puk,
     strncpy(sd->reset_pin_info->new_pin, passwd, sd->reset_pin_info->new_pin_len);
     strncpy(sd->reset_pin_info->puk, puk, sd->reset_pin_info->puk_len);
 
-    status = MMCLIENT_FUNC_INVOKE(qti_mmclient_sim_reset_pin,
-                                 MMCLIENT_SIM_RESET_PIN)(sd->sim_handle, sd->reset_pin_info);
+    status = mmclient_sim_reset_pin(sd->sim_handle, sd->reset_pin_info);
 
     if (status == MMCLIENT_SUCCESS)
         CALLBACK_WITH_SUCCESS(cb, data);
@@ -321,8 +318,7 @@ static void qti_pin_enable(struct ofono_sim *sim,
         strncpy(sd->lock_pin_info->pin, passwd, sd->lock_pin_info->pin_len);
     }
 
-    status = MMCLIENT_FUNC_INVOKE(qti_mmclient_sim_set_pin_protection,
-        MMCLIENT_SIM_SET_PIN_PROTECTION)(sd->sim_handle, sd->lock_pin_info);
+    status = mmclient_sim_set_pin_protection(sd->sim_handle, sd->lock_pin_info);
 
     if (status == MMCLIENT_SUCCESS)
         CALLBACK_WITH_SUCCESS(cb, data);
@@ -513,8 +509,7 @@ static gboolean qti_register_sim_ind(gpointer user_data)
                    | MMCLIENT_SUB_NUMBERS_MASK
                    | MMCLIENT_PREF_LANG_MASK;
 
-    status = MMCLIENT_FUNC_INVOKE(qti_mmclient_sim_register_ind,
-               MMCLIENT_SIM_REGISTER_IND)(data->sim_handle, qti_mmclient_sim_ind_cb_fn_t, sim_valid_mask, sim);
+    status = mmclient_sim_register_ind(data->sim_handle, qti_mmclient_sim_ind_cb_fn_t, sim_valid_mask, sim);
     DBG("[%s] mmclient_sim_register_ind status=%d ", data->modemPath, status);
 
     if (status == MMCLIENT_FAILURE) {
@@ -559,8 +554,7 @@ static gboolean qti_get_sim_handler(gpointer user_data)
     struct ofono_sim *sim = (struct ofono_sim *)user_data;
     struct sim_data *data = ofono_sim_get_data(sim);
 
-    data->sim_handle = MMCLIENT_FUNC_INVOKE(qti_mmclient_sim_get_srvc_hndl,
-        MMCLIENT_SIM_GET_SRVC_HNDL)(data->nad_handle, qti_mmclient_sim_cb_func_t, sim);
+    data->sim_handle = mmclient_sim_get_srvc_hndl(data->nad_handle, qti_mmclient_sim_cb_func_t, sim);
 
     if(data->sim_handle != NULL) {
         DBG("[%s] qti_sim_probe:  sim_handle=%p", data->modemPath, data->sim_handle);
@@ -634,7 +628,7 @@ static void qti_sim_remove(struct ofono_sim *sim)
     DBG("[%s] qti_sim_remove", data->modemPath);
     ofono_sim_set_data(sim, NULL);
 
-    status = MMCLIENT_FUNC_INVOKE(qti_mmclient_sim_release_srvc_hndl, MMCLIENT_SIM_RELEASE_SRVC_HNDL)(data->sim_handle);
+    status = mmclient_sim_release_srvc_hndl(data->sim_handle);
 
     if (status == MMCLIENT_FAILURE)
         ofono_error("[%s] qti_sim_remove: failed to release  SIM handle", data->modemPath);
