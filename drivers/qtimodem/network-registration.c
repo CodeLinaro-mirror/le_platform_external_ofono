@@ -68,6 +68,7 @@ struct netreg_info
 
 struct netreg_data {
     mmclient_nw_reg_hndl_t reg_handle;
+    struct ofono_watchlist *nw_reg_status_watches;
     struct netreg_info netreg_info;
     const char *modemPath;
 
@@ -134,6 +135,42 @@ static int dbm_to_strength(int8_t dbm)
         return 0;
 
     return -1;
+}
+
+ofono_bool_t qti_nw_reg_status_add_watch(struct ofono_netreg *netreg, unsigned int *id,
+                    qti_nw_reg_status_change_cb cb, void *data,
+                    ofono_destroy_func destroy)
+{
+    struct netreg_data *netreg_data = ofono_netreg_get_data(netreg);
+    struct ofono_watchlist_item *item;
+    unsigned int watch_id;
+    DBG("[%s] %s", netreg_data->modemPath, __func__);
+    if (netreg == NULL)
+        return 0;
+    item = g_new0(struct ofono_watchlist_item, 1);
+    if (item == NULL)
+        return FALSE;
+
+    item->notify = cb;
+    item->destroy = destroy;
+    item->notify_data = data;
+    watch_id = __ofono_watchlist_add_item(netreg_data->nw_reg_status_watches, item);
+    DBG("[%s] %s watch_id %d", netreg_data->modemPath, __func__, watch_id);
+    if (watch_id == 0)
+        return FALSE;
+
+    if (id == NULL)
+        return FALSE;
+    else
+        *id = watch_id;
+
+    return TRUE;
+}
+
+void qti_nw_reg_status_remove_watch(struct ofono_netreg *netreg, unsigned int *id)
+{
+    struct netreg_data *netreg_data = ofono_netreg_get_data(netreg);
+    __ofono_watchlist_remove_item(netreg_data->nw_reg_status_watches, *id);
 }
 
 static void qti_store_reg_properties(mmclient_nw_reg_properties_t *reg_properties, struct netreg_data *data)
@@ -219,6 +256,17 @@ static gboolean qti_retrive_nw_reg_properties(gpointer user_data)
     return TRUE;
 }
 
+static void qti_nw_reg_status_watch_cb(gpointer data, gpointer user_data)
+{
+    struct ofono_watchlist_item *item = data;
+    struct ofono_netreg *netreg = user_data;
+    struct netreg_data *netreg_data = ofono_netreg_get_data(netreg);
+    if (item->notify) {
+        ((qti_nw_reg_status_change_cb) item->notify)(netreg,
+            netreg_data->netreg_info.nwstatus, item->notify_data);
+    }
+}
+
 static void qti_nw_status_notify(struct ofono_error *error, int status, int lac,
                     int ci, int tech, gpointer user_data)
 {
@@ -233,6 +281,9 @@ static void qti_nw_status_notify(struct ofono_error *error, int status, int lac,
     DBG("[%s] %s ofono status %d lac %d ci %d ofono tech %d", data->modemPath, __func__,
                 status, lac, ci, tech);
     ofono_netreg_status_notify(netreg, status, lac, ci, tech);
+
+    if (data->nw_reg_status_watches->items)
+        g_slist_foreach(data->nw_reg_status_watches->items, qti_nw_reg_status_watch_cb, netreg);
 }
 
 
@@ -644,12 +695,18 @@ static int qti_netreg_probe(struct ofono_netreg *netreg,
                 unsigned int vendor, void *user_data)
 {
     struct netreg_data *data = g_new0(struct netreg_data, 1);
+    if (data == NULL)
+        return -1;
+
     mmclient_status_t status;
     struct qti_data *qti_data = user_data;
 
+    data->nw_reg_status_watches = __ofono_watchlist_new(g_free);
     data->modemPath = ofono_modem_get_path(qti_data->modem);
     ofono_netreg_set_data(netreg, data);
     DBG("[%s] %s", data->modemPath, __func__);
+
+    qti_data->netreg = netreg;
 
     if (qti_data->reg_handle != NULL) {
         data->reg_handle = qti_data->reg_handle;
@@ -690,6 +747,7 @@ static void qti_netreg_remove(struct ofono_netreg *netreg)
     status = mmclient_nw_reg_release_srvc_hndl(data->reg_handle);
     if (status == MMCLIENT_FAILURE)
         ofono_error("[%s] %s: Failed to release  reg handler", data->modemPath, __func__);
+    __ofono_watchlist_free(data->nw_reg_status_watches);
     g_free(data);
 }
 

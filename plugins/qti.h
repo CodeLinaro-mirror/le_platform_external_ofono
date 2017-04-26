@@ -54,6 +54,7 @@ struct qti_data
     mmclient_nw_reg_hndl_t  reg_handle;
     mmclient_sys_ind_t      sys_ind;
     mmclient_nad_status_t   nad_status;
+    struct ofono_netreg     *netreg;
 
     int nad_handle_retries;
     int nad_status_retries;
@@ -82,5 +83,14 @@ struct qti_retry_data {
 
 extern gboolean qti_retry_method(gpointer data);
 extern gboolean qti_retry_method_invoke(struct qti_retry_data* retry_data);
+
+typedef void (*qti_nw_reg_status_change_cb)(struct ofono_netreg *netreg,
+                int status, void *data);
+
+extern ofono_bool_t qti_nw_reg_status_add_watch(struct ofono_netreg *netreg, unsigned int *id,
+                    qti_nw_reg_status_change_cb cb, void *data,
+                    ofono_destroy_func destroy);
+
+extern void qti_nw_reg_status_remove_watch(struct ofono_netreg *netreg, unsigned int *id);
 
 #endif /* _QTI_H_ */

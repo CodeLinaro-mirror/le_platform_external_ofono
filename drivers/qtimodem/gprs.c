@@ -48,6 +48,9 @@
 struct gprs_data {
     mmclient_nad_hndl_t nad_handle;
     int ofono_attached;
+    int nw_status;
+    struct ofono_netreg *netreg;
+    unsigned int watch_id;
     const char *modemPath;
 };
 
@@ -80,15 +83,58 @@ static void query_max_cids(struct ofono_gprs *gprs)
     ofono_gprs_set_cid_range(gprs, 1, 100);
 }
 
+static void qti_gprs_nw_reg_status_change_cb(struct ofono_netreg *netreg,
+                int nw_status, void *user_data)
+{
+    struct ofono_gprs *gprs = user_data;
+    struct gprs_data *data = ofono_gprs_get_data(gprs);
+    int old_nw_status;
+    gboolean attached = FALSE;
+    gboolean notify_status = FALSE;
+
+    DBG("[%s] %s new nw status %d, old nw status %d",
+            data->modemPath, __func__, nw_status, data->nw_status);
+
+    old_nw_status = data->nw_status;
+    if (data->nw_status != nw_status) {
+        data->nw_status = nw_status;
+        notify_status = TRUE;
+    }
+
+    attached = (nw_status == NETWORK_REGISTRATION_STATUS_REGISTERED)
+             || (nw_status == NETWORK_REGISTRATION_STATUS_ROAMING);
+
+    DBG("[%s] %s attached %d, ofono attached %d notify status %d",
+            data->modemPath, __func__, attached, data->ofono_attached, notify_status);
+
+    if (notify_status) {
+        if (!attached &&
+            ((old_nw_status == NETWORK_REGISTRATION_STATUS_REGISTERED)
+                || (old_nw_status == NETWORK_REGISTRATION_STATUS_ROAMING))) {
+            DBG("[%s] %s calling ofono_gprs_detached_notify()",
+                    data->modemPath, __func__);
+            ofono_gprs_detached_notify(gprs);
+        } else {
+            DBG("[%s] %s calling ofono_gprs_status_notify()",
+                    data->modemPath, __func__);
+            ofono_gprs_status_notify(gprs, nw_status);
+        }
+    }
+}
+
+
 static gboolean qti_gprs_register(gpointer user_data)
 {
     struct ofono_gprs *gprs = user_data;
     struct gprs_data *data = ofono_gprs_get_data(gprs);
 
     DBG("[%s] %s", data->modemPath, __func__);
-    ofono_gprs_register(gprs);
 
-    ofono_gprs_status_notify(gprs, NETWORK_REGISTRATION_STATUS_REGISTERED);
+    qti_nw_reg_status_add_watch(data->netreg, &(data->watch_id),
+            qti_gprs_nw_reg_status_change_cb, gprs, NULL);
+    DBG("[%s] %s network status watch id: %d", data->modemPath, __func__, data->watch_id);
+
+    ofono_gprs_register(gprs);
 
     return FALSE;
 }
@@ -101,8 +147,13 @@ static int qti_gprs_probe(struct ofono_gprs *gprs,
     struct qti_data *qti_data = user_data;
 
     data = g_new0(struct gprs_data, 1);
+    if (data == NULL)
+        return -1;
+
     data->modemPath = ofono_modem_get_path(qti_data->modem);
     data->nad_handle = qti_data->nad_handle;
+    data->netreg = qti_data->netreg;
+    data->nw_status = -1;
 
     DBG("[%s] %s", data->modemPath, __func__);
 
@@ -117,6 +168,8 @@ static void qti_gprs_remove(struct ofono_gprs *gprs)
 {
     struct gprs_data *data = ofono_gprs_get_data(gprs);
     DBG("[%s] %s", data->modemPath, __func__);
+
+    qti_nw_reg_status_remove_watch(data->netreg, &(data->watch_id));
     ofono_gprs_set_data(gprs, NULL);
     g_free(data);
 }
