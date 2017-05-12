@@ -624,9 +624,6 @@ void qti_mmclient_data_cb_func_t(mmclient_data_hndl_t *data_hndl , void *user_da
 
         qti_retry_method_invoke(retry_data);
 
-        data->active_context = -1;
-        data->state = STATE_IDLE;
-
         if (data->state == STATE_DISABLING) {
             CALLBACK_WITH_SUCCESS(data->gprs_cb, data->cb_data);
         }
@@ -638,6 +635,9 @@ void qti_mmclient_data_cb_func_t(mmclient_data_hndl_t *data_hndl , void *user_da
             ofono_info("[%s] %s unsolicited call disconnect", data->modemPath, __func__);
             ofono_gprs_context_deactivated(gc, data->active_context);
         }
+
+        data->active_context = -1;
+        data->state = STATE_IDLE;
 
         break;
 
