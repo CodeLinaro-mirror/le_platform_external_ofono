@@ -66,19 +66,26 @@
 #define PATH_NAD_1  "NAD1"
 #define PATH_NAD_2  "NAD2"
 
-#define QTI_MMCLIENT_RETRY_S 10
-#define MAX_NAD_STATUS_RETRIES 20
-#define NAD_STATUS_RETRY_TIME_S 5
+#define MAX_NAD_STATUS_RETRIES      20
+#define NAD_STATUS_RETRY_TIME_S     5
+#define MAX_NAD_HANDLE_RETRIES      20
+#define NAD_HANDLE_RETRY_TIME_S     5
+#define MAX_INTERNET_CONTEXT_COUNT  2
+#define MAX_IMS_CONTEXT_COUNT       1
+#define MAX_MMS_CONTEXT_COUNT       0
+#define MAX_WAP_CONTEXT_COUNT       0
+#define MAX_QTI_MMCLIENT_RETRIES    10
+#define QTI_MMCLIENT_RETRY_TIME_S   10
 
-#define MAX_NAD_HANDLE_RETRIES 20
-#define NAD_HANDLE_RETRY_TIME_S 5
-#define MAX_INTERNET_CONTEXT_COUNT 2
-#define MAX_IMS_CONTEXT_COUNT 1
-#define MAX_MMS_CONTEXT_COUNT 0
-#define MAX_WAP_CONTEXT_COUNT 0
-
+static int mmclient_init_retries;
+static uint32_t num_nads;
 static void qti_modem_exit(void);
 static void qti_modem_remove(struct ofono_modem *modem);
+static gboolean qti_mmclient_init_cb(int result, gpointer user_data);
+static gboolean qti_mmclient_init(gpointer user_data);
+static gboolean qti_mmclient_get_num_nad_instances_cb(int result, gpointer user_data);
+static gboolean qti_mmclient_get_num_nad_instances(gpointer user_data);
+
 gboolean qti_retry_method(gpointer user_data)
 {
     struct qti_retry_data *retry_data = (struct qti_retry_data *)user_data;
@@ -195,7 +202,6 @@ static int qti_modem_probe(struct ofono_modem *modem)
     return 0;
 }
 
-
 static int qti_get_nad_handle_status(struct ofono_modem *modem, mmclient_nad_inst_t inst,
             struct qti_data *data, mmclient_sys_cb_info_t *cb_info)
 {
@@ -240,7 +246,6 @@ static int qti_get_nad_handle_status(struct ofono_modem *modem, mmclient_nad_ins
     return 0;
 }
 
-
 static gboolean qti_get_nad_handle_status_retry(gpointer user_data)
 {
     struct ofono_modem *modem = (struct ofono_modem *) user_data;
@@ -265,7 +270,6 @@ static gboolean qti_get_nad_handle_status_retry(gpointer user_data)
 
     return FALSE;
 }
-
 
 static int qti_modem_enable(struct ofono_modem *modem)
 {
@@ -325,7 +329,6 @@ static void qti_modem_remove(struct ofono_modem *modem)
     ofono_modem_set_data(modem, NULL);
     g_free(data);
 }
-
 
 static void qti_process_nad_status(struct cb_data *cbd)
 {
@@ -492,28 +495,6 @@ static void qti_modem_post_online(struct ofono_modem *modem)
     }
 }
 
-// return 0 for success
-static int qti_mmclient_lib_init()
-{
-    int retVal;
-    mmclient_status_t status;
-
-    // mmclient init, wait for infinite
-    while (true) {
-        status = mmclient_init();
-        if (status == MMCLIENT_FAILURE) {
-            ofono_error("qti_mmclient_lib_init: mmclient init failure");
-            g_usleep (QTI_MMCLIENT_RETRY_S * G_USEC_PER_SEC);
-        }
-        else {
-            break;
-        }
-    }
-    ofono_info("%s: mmclient initialized", __func__);
-
-    return 0;
-}
-
 static int create_modem(const char *type, int nad)
 {
     struct ofono_modem *modem;
@@ -540,6 +521,115 @@ static int create_modem(const char *type, int nad)
     return 0;
 }
 
+static gboolean qti_get_num_nad_instances(gpointer user_data)
+{
+    struct qti_retry_data *init_retry_data;
+
+    init_retry_data = g_try_new0(struct qti_retry_data, 1);
+
+    init_retry_data->retries = &(mmclient_init_retries);
+    init_retry_data->maxRetries = MAX_QTI_MMCLIENT_RETRIES;
+    init_retry_data->timeout = QTI_MMCLIENT_RETRY_TIME_S;
+    init_retry_data->cb = qti_mmclient_get_num_nad_instances_cb;
+    init_retry_data->func = qti_mmclient_get_num_nad_instances;
+    init_retry_data->data = user_data;
+    snprintf(init_retry_data->name, sizeof(init_retry_data->name), "[%s] trying to get number of NAD instances");
+
+    qti_retry_method_invoke(init_retry_data);
+
+    return FALSE;
+}
+
+static gboolean qti_mmclient_get_num_nad_instances_cb(int result, gpointer user_data)
+{
+    struct qti_retry_data* retry_data = user_data;
+    uint32_t num_of_modems = *((uint32_t *)(retry_data->data));
+    uint32_t nad;
+
+    if (result == QTI_SUCCESS) {
+        // success. need to create modems
+        ofono_info("%s: num_nads=%d", __func__, (num_of_modems));
+
+        // create modem
+        for (nad = 0; nad < num_of_modems; nad ++) {
+            create_modem(QTIMODEM_TYPE, nad);
+        }
+    }
+    else {
+        // continue retry
+        ofono_error("%s: mmclient get_num_nad_instances fails. Will retry", __func__);
+        g_idle_add(qti_get_num_nad_instances, &num_nads);
+    }
+    g_free(retry_data);
+}
+
+
+static gboolean qti_mmclient_get_num_nad_instances(gpointer user_data)
+{
+    uint32_t *num_nads = (uint32_t *)user_data;
+    mmclient_status_t status;
+    status = mmclient_get_num_nad_instances(num_nads);
+
+    DBG("%s: mmclient_get_num_nad_instances: %d", __func__, status);
+    if (status == MMCLIENT_FAILURE) {
+        return FALSE;
+    }
+    else {
+        return TRUE;
+    }
+}
+
+static gboolean qti_mmclient_lib_init(gpointer user_data)
+{
+    struct qti_retry_data *init_retry_data;
+
+    init_retry_data = g_try_new0(struct qti_retry_data, 1);
+
+    init_retry_data->retries = &(mmclient_init_retries);
+    init_retry_data->maxRetries = MAX_QTI_MMCLIENT_RETRIES;
+    init_retry_data->timeout = QTI_MMCLIENT_RETRY_TIME_S;
+    init_retry_data->cb = qti_mmclient_init_cb;
+    init_retry_data->func = qti_mmclient_init;
+    init_retry_data->data = user_data;
+    snprintf(init_retry_data->name, sizeof(init_retry_data->name), "[%s] trying to init mmclient");
+
+    qti_retry_method_invoke(init_retry_data);
+
+    return FALSE;
+}
+
+
+static gboolean qti_mmclient_init_cb(int result, gpointer user_data)
+{
+    struct qti_retry_data* retry_data = user_data;
+
+    if (result == QTI_SUCCESS) {
+        // success. need to get number of NADS
+        ofono_info("%s: mmclient initialized", __func__);
+        qti_get_num_nad_instances(&num_nads);
+    }
+    else {
+        // continue retry
+        ofono_error("%s: mmclient initialization fails. Will retry", __func__);
+        g_idle_add(qti_mmclient_lib_init, NULL);
+    }
+    g_free(retry_data);
+}
+
+static gboolean qti_mmclient_init(gpointer user_data)
+{
+    mmclient_status_t status;
+    status = mmclient_init();
+
+    DBG("%s: mmclient_init: %d", __func__, status);
+    if (status == MMCLIENT_FAILURE) {
+        return FALSE;
+    }
+    else {
+        return TRUE;
+    }
+}
+
 static struct ofono_modem_driver qti_driver =
 {
     .name        = QTIMODEM_TYPE,
@@ -553,12 +643,10 @@ static struct ofono_modem_driver qti_driver =
     .post_online = qti_modem_post_online,
 };
 
+
 static int qti_modem_init(void)
 {
-    uint32_t num_nads;
-    mmclient_status_t status;
     int retval;
-    int nad;
 
     // register the driver
     retval = ofono_modem_driver_register(&qti_driver);
@@ -568,30 +656,7 @@ static int qti_modem_init(void)
     }
 
     // init mmclient
-    retval = qti_mmclient_lib_init();
-    if (retval != 0) {
-        ofono_error("%s: can not initialize mmclient", __func__);
-        return retval;
-    }
-
-    // get number of NADs, wait for infinite
-    while (true) {
-        status = mmclient_get_num_nad_instances(&num_nads);
-        if(status == MMCLIENT_FAILURE) {
-            ofono_error("%s: Can not invoke mmclient_get_num_nad_instances", __func__);
-            g_usleep (QTI_MMCLIENT_RETRY_S * G_USEC_PER_SEC);
-        }
-        else {
-            break;
-        }
-    }
-
-    ofono_info("%s: num_nads=%d", __func__, num_nads);
-
-    // create modem
-    for (nad = 0; nad < num_nads; nad ++) {
-        create_modem(QTIMODEM_TYPE, nad);
-    }
+    g_idle_add(qti_mmclient_lib_init, NULL);
 
     return 0;
 }
