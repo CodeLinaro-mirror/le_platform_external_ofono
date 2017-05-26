@@ -760,8 +760,9 @@ static gboolean qti_get_sim_properties_updates_cb(int result, gpointer user_data
     if (result == QTI_SUCCESS) {
         DBG("[%s] sim properties update success", data->modemPath);
 
-        qti_sim_inserted_notify(sim);
-        __ofono_sim_recheck_pin(sim);
+        if (data->sim_info.card_present) {
+            __ofono_sim_recheck_pin(sim);
+        }
     }
     else {
         DBG("[%s] sim properties update fails", data->modemPath);
@@ -796,6 +797,8 @@ static void qti_mmclient_sim_ind_cb_fn_t(mmclient_sim_properties_t *sim_properti
 {
     struct ofono_sim *sim;
     struct sim_data *sd;
+    bool is_prop_changed = false;
+
     if (sim_properties == NULL) {
         ofono_error("[%s] invalid mmclient_sim_ind_cb callback. sim_properties is NULL ",  __func__);
         return;
@@ -813,8 +816,21 @@ static void qti_mmclient_sim_ind_cb_fn_t(mmclient_sim_properties_t *sim_properti
         return;
     }
 
-    DBG("[%s] qti_mmclient_sim_ind_cb_fn_t", sd->modemPath);
-    g_idle_add(qti_get_sim_properties_updates, sim);
+    DBG("[%s] qti_mmclient_sim_ind_cb_fn_t: validity_mask %08X", sd->modemPath,
+                        sim_properties->validity_mask);
+
+    if (sim_properties->validity_mask & MMCLIENT_SIM_CARD_PRESENT_MASK) {
+        qti_mmclient_sim_cb_func_t(sim_properties->availability, sim);
+    }
+
+    is_prop_changed = (sim_properties->validity_mask
+                    & (~MMCLIENT_SIM_CARD_PRESENT_MASK)) != 0;
+    DBG("[%s] qti_mmclient_sim_ind_cb_fn_t: prop changed: %d", sd->modemPath,
+                        is_prop_changed);
+
+    if (sd->sim_info.card_present && is_prop_changed) {
+        g_idle_add(qti_get_sim_properties_updates, sim);
+    }
 }
 
 
@@ -875,7 +891,9 @@ static gboolean qti_register_sim_ind(gpointer user_data)
     DBG("[%s]", data->modemPath);
 
     /* register the callback */
-    sim_valid_mask = MMCLIENT_PIN_REQUIRED_MASK | MMCLIENT_SIM_RETRIES_MASK;
+    sim_valid_mask = MMCLIENT_SIM_CARD_PRESENT_MASK
+                    | MMCLIENT_PIN_REQUIRED_MASK
+                    | MMCLIENT_SIM_RETRIES_MASK;
 
     status = mmclient_sim_register_ind(data->sim_handle, qti_mmclient_sim_ind_cb_fn_t, sim_valid_mask, sim);
     DBG("[%s] mmclient_sim_register_ind status=%d ", data->modemPath, status);
