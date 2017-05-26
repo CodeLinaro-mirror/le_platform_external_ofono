@@ -771,12 +771,12 @@ static void qti_gprs_context_remove(struct ofono_gprs_context *gc)
     mmclient_status_t status;
 
     // release the data handler
-    status = mmclient_data_release_srvc_hndl(data->nad_handle);
+    status = mmclient_data_release_srvc_hndl(data->data_handle);
     DBG("mmclient_data_release_srvc_hndl: status: %d", status);
 
     if (status != MMCLIENT_SUCCESS) {
         modem = ofono_gprs_context_get_modem(gc);
-        ofono_error("Can not release data service handle(%p)", data->nad_handle);
+        ofono_error("Can not release data service handle(%p)", data->data_handle);
     }
 
     ofono_gprs_context_set_data(gc, NULL);

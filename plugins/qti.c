@@ -533,7 +533,7 @@ static gboolean qti_get_num_nad_instances(gpointer user_data)
     init_retry_data->cb = qti_mmclient_get_num_nad_instances_cb;
     init_retry_data->func = qti_mmclient_get_num_nad_instances;
     init_retry_data->data = user_data;
-    snprintf(init_retry_data->name, sizeof(init_retry_data->name), "[%s] trying to get number of NAD instances");
+    snprintf(init_retry_data->name, sizeof(init_retry_data->name), "trying to get number of NAD instances");
 
     qti_retry_method_invoke(init_retry_data);
 
@@ -591,7 +591,7 @@ static gboolean qti_mmclient_lib_init(gpointer user_data)
     init_retry_data->cb = qti_mmclient_init_cb;
     init_retry_data->func = qti_mmclient_init;
     init_retry_data->data = user_data;
-    snprintf(init_retry_data->name, sizeof(init_retry_data->name), "[%s] trying to init mmclient");
+    snprintf(init_retry_data->name, sizeof(init_retry_data->name), "trying to init mmclient");
 
     qti_retry_method_invoke(init_retry_data);
 
