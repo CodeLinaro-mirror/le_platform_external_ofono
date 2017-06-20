@@ -66,6 +66,11 @@
 #define PATH_NAD_1  "NAD1"
 #define PATH_NAD_2  "NAD2"
 
+static int mmclient_init_retries;
+static uint32_t num_nads = 0;
+static GHashTable *g_modems = NULL;
+static mmclient_sys_cb_info_t *sys_cb_info = NULL;
+
 #define MAX_NAD_STATUS_RETRIES      20
 #define NAD_STATUS_RETRY_TIME_S     5
 #define MAX_NAD_HANDLE_RETRIES      20
@@ -77,14 +82,15 @@
 #define MAX_QTI_MMCLIENT_RETRIES    10
 #define QTI_MMCLIENT_RETRY_TIME_S   10
 
-static int mmclient_init_retries;
-static uint32_t num_nads;
 static void qti_modem_exit(void);
 static void qti_modem_remove(struct ofono_modem *modem);
+static int create_modem(const char *type, int nad);
+
 static gboolean qti_mmclient_init_cb(int result, gpointer user_data);
 static gboolean qti_mmclient_init(gpointer user_data);
 static gboolean qti_mmclient_get_num_nad_instances_cb(int result, gpointer user_data);
 static gboolean qti_mmclient_get_num_nad_instances(gpointer user_data);
+static gboolean qti_get_num_nad_instances(gpointer user_data);
 
 gboolean qti_retry_method(gpointer user_data)
 {
@@ -123,8 +129,7 @@ gboolean qti_retry_method_invoke(struct qti_retry_data* retry_data)
     return TRUE;
 }
 
-
-void qti_mmclient_sys_cb_func_t(mmclient_sys_ind_info_t *info, void* user_data)
+static void qti_mmclient_nad_cb_func_t(mmclient_nad_ind_info_t *info, void* user_data)
 {
     struct ofono_modem *modem;
     struct qti_data *data;
@@ -144,44 +149,94 @@ void qti_mmclient_sys_cb_func_t(mmclient_sys_ind_info_t *info, void* user_data)
     data = ofono_modem_get_data(modem);
     path = ofono_modem_get_path(modem);
 
-    DBG("[%s]", path);
+    DBG("[%s] received mmclient_nad_ind_info_t update for NAD: %d, status: %d", path,
+    			info->nad_inst, info->nad_status);
+
+	data->nad_status = info->nad_status;
+	switch (data->nad_status) {
+	case MMCLIENT_NAD_OFFLINE:
+	    DBG("[%s] power off", path);
+		ofono_modem_set_powered(modem, FALSE);
+		break;
+
+	case MMCLIENT_NAD_ONLINE:
+	    DBG("[%s] power on", path);
+		ofono_modem_set_powered(modem, TRUE);
+		break;
+
+	default:
+		ofono_error("[%s] [%s] invalid nad status type %d", path, __func__, data->nad_status);
+		break;
+	}
+}
+
+
+static int from_nad_inst_to_nad_id(mmclient_nad_inst_t inst)
+{
+	switch (inst) {
+	case MMCLIENT_NAD_INSTANCE_0:
+		return 0;
+
+	case MMCLIENT_NAD_INSTANCE_1:
+		return 1;
+
+	case MMCLIENT_NAD_INSTANCE_2:
+		return 2;
+
+	default:
+		return -1;
+	}
+}
+
+static void qti_mmclient_sys_cb_func_t(mmclient_sys_ind_info_t *info, void* user_data)
+{
+	GSList *l = NULL;
+	struct ofono_modem *modem = NULL;
+	int nad;
 
     if (info == NULL) {
-        ofono_error("[%s] [%s] can not get call back information", path, __func__);
+        ofono_error("[%s] invalid mmclient_sys_cb callback. mmclient_sys_ind_info_t is NULL ",  __func__);
         return;
     }
 
-    DBG("[%s] received mmclient_sys_ind_info_t update for NAD: %d", path, info->nad_inst);
+	if (info->ind_type == MMCLIENT_IND_TYPE_SERVER) {
 
-    if (info->ind_type == MMCLIENT_NAD_SYS_IND_TYPE) {
-        data->sys_ind = info->data.sys_ind;
-        switch (data->sys_ind) {
-        case  MMCLIENT_SYS_IND_OOS:
-            ofono_error("[%s] [%s] system indication: Modem Manager OUT OF SERVICE", path, __func__);
-            qti_modem_remove(modem);
-            qti_modem_exit();
-            break;
-        case MMCLIENT_SYS_IND_IS:
-            DBG("[%s] [%s] sys indication:Modem Manager IN SERVICE", path, __func__);
-            break;
-        }
-    } else if (info->ind_type == MMCLIENT_NAD_STATUS_IND_TYPE) {
-        data->nad_status = info->data.nad_status;
-        switch (data->nad_status) {
-        case MMCLIENT_NAD_OFFLINE:
-            ofono_modem_set_powered(modem, FALSE);
-            break;
-        case MMCLIENT_NAD_ONLINE:
-            ofono_modem_set_powered(modem, TRUE);
-            break;
-        default:
-            ofono_error("[%s] [%s] invalid nad status type %d", path, __func__, data->nad_status);
-            break;
-        }
-    } else {
-        ofono_error("[%s] [%s] invalid ind_type %d", path, __func__, info->ind_type);
-        return;
-    }
+		ofono_info("[%s] server status: %d", __func__, info->data.server_status);
+		if (info->data.server_status == MMCLIENT_SERVER_READY) {
+
+			DBG("[%s] server ready. qti_get_num_nad_instances", __func__);
+			qti_get_num_nad_instances(&num_nads);
+		}
+		else if (info->data.server_status == MMCLIENT_SERVER_DOWN) {
+
+			DBG("[%s] server shutdown. remove all modems", __func__);
+			g_hash_table_remove_all(g_modems);
+			num_nads = 0;
+		}
+	}
+	else if (info->ind_type == MMCLIENT_IND_TYPE_SYSTEM) {
+
+		ofono_info("[%s] system status: %d", __func__,
+				info->data.system_status.nad_inst, info->data.system_status.sys_ind);
+
+		nad = from_nad_inst_to_nad_id(info->data.system_status.nad_inst);
+		DBG("[%s] nad=%d", __func__, nad);
+		if (nad < 0)
+		{
+			ofono_error("%s invalid nad instance: %s", __func__, info->data.system_status.nad_inst);
+			return;
+		}
+
+		if (info->data.system_status.sys_ind == MMCLIENT_SYS_IND_IS) {
+			// create the modem
+			ofono_info("[%s] system in service. create modem %d", __func__, nad);
+			create_modem(QTIMODEM_TYPE, nad);
+		}
+		else if (info->data.system_status.sys_ind == MMCLIENT_SYS_IND_OOS) {
+			ofono_info("[%s] system out service. remove modem %d", __func__, nad);
+			g_hash_table_remove(g_modems, GINT_TO_POINTER(nad));
+		}
+	}
 }
 
 static int qti_modem_probe(struct ofono_modem *modem)
@@ -203,7 +258,7 @@ static int qti_modem_probe(struct ofono_modem *modem)
 }
 
 static int qti_get_nad_handle_status(struct ofono_modem *modem, mmclient_nad_inst_t inst,
-            struct qti_data *data, mmclient_sys_cb_info_t *cb_info)
+            struct qti_data *data, mmclient_nad_cb_info_t *cb_info)
 {
     const char *path = ofono_modem_get_string(modem, "Path");
     mmclient_nad_hndl_t handle;
@@ -280,7 +335,7 @@ static int qti_modem_enable(struct ofono_modem *modem)
 
     DBG("Enable Qti Modem :[%s]", path);
 
-    data->cb_info.cb = qti_mmclient_sys_cb_func_t;
+    data->cb_info.cb = qti_mmclient_nad_cb_func_t;
     data->cb_info.userdata = modem;
 
     if (g_strcmp0(PATH_NAD_0, path) == 0) {
@@ -507,6 +562,8 @@ static int create_modem(const char *type, int nad)
         return -ENODEV;
     }
 
+    g_hash_table_insert(g_modems, GINT_TO_POINTER(nad), modem);
+
     ofono_modem_set_string(modem, "Path", dev_name);
     ofono_modem_set_integer(modem, "Registered", 0);
     ofono_modem_set_boolean(modem, "AlwaysOnline", TRUE);
@@ -604,22 +661,23 @@ static gboolean qti_mmclient_init_cb(int result, gpointer user_data)
     struct qti_retry_data* retry_data = user_data;
 
     if (result == QTI_SUCCESS) {
-        // success. need to get number of NADS
+        // success.
         ofono_info("%s: mmclient initialized", __func__);
         qti_get_num_nad_instances(&num_nads);
     }
     else {
         // continue retry
         ofono_error("%s: mmclient initialization fails. Will retry", __func__);
-        g_idle_add(qti_mmclient_lib_init, NULL);
+        g_idle_add(qti_mmclient_lib_init, retry_data->data);
     }
     g_free(retry_data);
 }
 
 static gboolean qti_mmclient_init(gpointer user_data)
 {
-    mmclient_status_t status;
-    status = mmclient_init();
+	mmclient_status_t status;
+	mmclient_sys_cb_info_t *cb_info = (mmclient_sys_cb_info_t *)user_data;
+    status = mmclient_init(cb_info);
 
     DBG("%s: mmclient_init: %d", __func__, status);
     if (status == MMCLIENT_FAILURE) {
@@ -643,6 +701,11 @@ static struct ofono_modem_driver qti_driver =
     .post_online = qti_modem_post_online,
 };
 
+static void free_modem(gpointer data)
+{
+	struct ofono_modem *modem = data;
+	ofono_modem_remove(modem);
+}
 
 static int qti_modem_init(void)
 {
@@ -655,14 +718,23 @@ static int qti_modem_init(void)
         return retval;
     }
 
+    g_modems = g_hash_table_new_full(g_direct_hash, g_direct_equal,
+						NULL, free_modem);
+    sys_cb_info = g_try_new0(mmclient_sys_cb_info_t, 1);
+
+    sys_cb_info->cb = qti_mmclient_sys_cb_func_t;
+    sys_cb_info->userdata = NULL;
+
     // init mmclient
-    g_idle_add(qti_mmclient_lib_init, NULL);
+    g_idle_add(qti_mmclient_lib_init, sys_cb_info);
 
     return 0;
 }
 
 static void qti_modem_exit(void)
 {
+	g_free(sys_cb_info);
+	g_hash_table_destroy(g_modems);
     ofono_modem_driver_unregister(&qti_driver);
 }
 

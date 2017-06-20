@@ -58,7 +58,7 @@ struct qti_data
 
     int nad_handle_retries;
     int nad_status_retries;
-    mmclient_sys_cb_info_t cb_info;
+    mmclient_nad_cb_info_t cb_info;
     ofono_bool_t ofono_online;
 };
 
