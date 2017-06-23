@@ -133,7 +133,17 @@ struct pri_context {
 	struct ofono_gprs_primary_context context;
 	struct ofono_gprs_context *context_driver;
 	struct ofono_gprs *gprs;
+
+	unsigned int permanent;
+	unsigned int throttled_time;
 };
+
+void ofono_gprs_set_permanent(struct pri_context *ctx,
+		unsigned int permanent, unsigned int throttled_time)
+{
+	ctx->permanent = permanent;
+	ctx->throttled_time = throttled_time;
+}
 
 static void gprs_netreg_update(struct ofono_gprs *gprs);
 static void gprs_deactivate_next(struct ofono_gprs *gprs);
@@ -889,11 +899,20 @@ static void pri_activate_callback(const struct ofono_error *error, void *data)
 	DBusConnection *conn = ofono_dbus_get_connection();
 	dbus_bool_t value;
 
-	DBG("%p", ctx);
+	DBG("%p, permanent: %d, throttled_time: %d", ctx,
+					ctx->permanent, ctx->throttled_time);
 
 	if (error->type != OFONO_ERROR_TYPE_NO_ERROR) {
 		DBG("Activating context failed with error: %s",
 				telephony_error_to_str(error));
+
+		ofono_dbus_signal_property_changed(conn, ctx->path,
+					OFONO_CONNECTION_CONTEXT_INTERFACE,
+					"Permanent", DBUS_TYPE_UINT32, &ctx->permanent);
+		ofono_dbus_signal_property_changed(conn, ctx->path,
+					OFONO_CONNECTION_CONTEXT_INTERFACE,
+					"ThrottledTime", DBUS_TYPE_UINT32, &ctx->throttled_time);
+
 		__ofono_dbus_pending_reply(&ctx->pending,
 					__ofono_error_failed(ctx->pending));
 		context_settings_free(ctx->context_driver->settings);
@@ -928,6 +947,9 @@ static void pri_deactivate_callback(const struct ofono_error *error, void *data)
 	DBusConnection *conn = ofono_dbus_get_connection();
 	dbus_bool_t value;
 
+	DBG("%p, permanent: %d, throttled_time: %d", ctx,
+					ctx->permanent, ctx->throttled_time);
+
 	if (error->type != OFONO_ERROR_TYPE_NO_ERROR) {
 		DBG("Deactivating context failed with error: %s",
 				telephony_error_to_str(error));
@@ -941,6 +963,13 @@ static void pri_deactivate_callback(const struct ofono_error *error, void *data)
 
 	pri_reset_context_settings(ctx);
 	release_context(ctx);
+
+	ofono_dbus_signal_property_changed(conn, ctx->path,
+				OFONO_CONNECTION_CONTEXT_INTERFACE,
+				"Permanent", DBUS_TYPE_UINT32, &ctx->permanent);
+	ofono_dbus_signal_property_changed(conn, ctx->path,
+				OFONO_CONNECTION_CONTEXT_INTERFACE,
+				"ThrottledTime", DBUS_TYPE_UINT32, &ctx->throttled_time);
 
 	value = ctx->active;
 	ofono_dbus_signal_property_changed(conn, ctx->path,
@@ -2679,7 +2708,15 @@ void ofono_gprs_bearer_notify(struct ofono_gprs *gprs, int bearer)
 }
 
 void ofono_gprs_context_deactivated(struct ofono_gprs_context *gc,
-					unsigned int cid)
+					unsigned int id)
+{
+	ofono_gprs_context_deactivated_v2(gc, id, FALSE, 0);
+}
+
+void ofono_gprs_context_deactivated_v2(struct ofono_gprs_context *gc,
+					unsigned int cid,
+					unsigned int permanent,
+					unsigned int throttled_time)
 {
 	DBusConnection *conn = ofono_dbus_get_connection();
 	GSList *l;
@@ -2702,6 +2739,12 @@ void ofono_gprs_context_deactivated(struct ofono_gprs_context *gc,
 		release_context(ctx);
 
 		value = FALSE;
+		ofono_dbus_signal_property_changed(conn, ctx->path,
+					OFONO_CONNECTION_CONTEXT_INTERFACE,
+					"Permanent", DBUS_TYPE_UINT32, &permanent);
+		ofono_dbus_signal_property_changed(conn, ctx->path,
+					OFONO_CONNECTION_CONTEXT_INTERFACE,
+					"ThrottledTime", DBUS_TYPE_UINT32, &throttled_time);
 		ofono_dbus_signal_property_changed(conn, ctx->path,
 					OFONO_CONNECTION_CONTEXT_INTERFACE,
 					"Active", DBUS_TYPE_BOOLEAN, &value);

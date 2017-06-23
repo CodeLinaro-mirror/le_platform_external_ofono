@@ -43,6 +43,7 @@
 #include <error.h>
 #include <ofono/log.h>
 #include <ofono/modem.h>
+#include <ofono/gprs.h>
 #include <ofono/gprs-context.h>
 #include <plugins/qti.h>
 #include "qtimodem.h"
@@ -67,6 +68,8 @@ struct gprs_context_data {
     char modemPath[32];
     enum state state;
 
+    int call_end_reason_permanent;
+    int call_end_reason_throttled_time_in_sec;
     int data_handle_retries;
     int start_call_retries;
     int stop_call_retries;
@@ -89,6 +92,27 @@ struct gprs_deactivate_primary_data {
     void *user_data;
 };
 
+typedef gboolean (*qti_activate_primary_t)(gpointer data);
+
+static gboolean qti_get_data_handler_delay(gpointer data,
+                        qti_activate_primary_t activate_fun,
+                        gpointer activate_data);
+
+static void qti_mmclient_release_data_handler(struct gprs_context_data *data);
+
+static void set_context_disconnected(struct gprs_context_data *gcd)
+{
+    DBG("");
+
+    gcd->state = STATE_IDLE;
+    gcd->call_end_reason_permanent = 0;
+    gcd->call_end_reason_throttled_time_in_sec = 0;
+
+    qti_mmclient_release_data_handler(gcd);
+
+    gcd->active_context = -1;
+}
+
 
 int gprs_context_set_ipv4_settings(struct ofono_gprs_context *gc, mmclient_addr_info_t* mmclient_addr)
 {
@@ -103,7 +127,7 @@ int gprs_context_set_ipv4_settings(struct ofono_gprs_context *gc, mmclient_addr_
     localIpAddr = ntohl(mmclient_addr->iface_addr.addr.ipv4);
     inet_ntop(AF_INET, &(localIpAddr), ip, INET_ADDRSTRLEN);
 
-    DBG("[%s] [mmclient_addr->iface_mask=%ul]", data->modemPath, mmclient_addr->iface_mask);
+    DBG("[%s] cid %u [mmclient_addr->iface_mask=%ul]", data->modemPath, data->active_context, mmclient_addr->iface_mask);
     localIpAddr = mmclient_addr->iface_mask;
     localIpAddr = 0xFFFFFFFF ^ (1 << 32 - localIpAddr) - 1;
     snprintf(mask, sizeof(mask), "%d.%d.%d.%d", (localIpAddr & 0xFF000000) >> 24,(localIpAddr & 0x00FF0000) >> 16, (localIpAddr & 0x0000FF00) >> 8, localIpAddr & 0xFF);
@@ -124,8 +148,8 @@ int gprs_context_set_ipv4_settings(struct ofono_gprs_context *gc, mmclient_addr_
     localIpAddr = ntohl(mmclient_addr->gtwy_addr.addr.ipv4);
     inet_ntop(AF_INET, &(localIpAddr), gateway, INET_ADDRSTRLEN);
 
-    DBG("[%s] [address=%s,mask=%s,dns1=%s,dns2=%s,gateways=%s]",
-               data->modemPath, ip, mask, dns[0], dns[1], gateway);
+    DBG("[%s] cid %u [address=%s,mask=%s,dns1=%s,dns2=%s,gateways=%s]",
+               data->modemPath, data->active_context, ip, mask, dns[0], dns[1], gateway);
 
     ofono_gprs_context_set_ipv4_gateway(gc, (const char *)gateway);
     ofono_gprs_context_set_ipv4_netmask(gc, (const char *)mask);
@@ -157,7 +181,8 @@ int gprs_context_set_ipv6_settings(struct ofono_gprs_context *gc, mmclient_addr_
 
     inet_ntop(AF_INET6, mmclient_addr->gtwy_addr.addr.ipv6, gateway, INET6_ADDRSTRLEN);
 
-    DBG("[%s] [address=%s,dns1=%s,dns2=%s,gateways=%s]", data->modemPath, ip, dns[0], dns[1], gateway);
+    DBG("[%s] cid %u [address=%s,dns1=%s,dns2=%s,gateways=%s]", data->modemPath,
+            data->active_context, ip, dns[0], dns[1], gateway);
 
     ofono_gprs_context_set_ipv6_gateway(gc, (const char *)gateway);
     ofono_gprs_context_set_ipv6_address(gc, (const char *)ip);
@@ -205,16 +230,16 @@ static gboolean qti_start_data_call(gpointer user_data)
     struct gprs_context_data *gcd = ofono_gprs_context_get_data(gc);
     mmclient_status_t status;
 
-    DBG("[%s]", gcd->modemPath);
+    DBG("[%s] cid %u", gcd->modemPath, gcd->active_context);
 
     status = mmclient_data_start_call(gcd->data_handle, &(gcd->call_params));
 
     if (status == MMCLIENT_SUCCESS) {
-        DBG("[%s] start data call return OK ", gcd->modemPath);
+        DBG("[%s] cid %u start data call return OK ", gcd->modemPath, gcd->active_context);
         return TRUE;
     }
     else {
-        DBG("[%s] start data call return failure", gcd->modemPath);
+        DBG("[%s] cid %u start data call return failure", gcd->modemPath, gcd->active_context);
         return FALSE;
     }
 }
@@ -226,15 +251,17 @@ gboolean qti_start_data_call_cb(int result, gpointer user_data)
     struct ofono_gprs_context *gc = (struct ofono_gprs_context *)retry_data->data;
     struct gprs_context_data *gcd = ofono_gprs_context_get_data(gc);
     ofono_gprs_context_cb_t cb = retry_data->user_cb;
+    struct pri_context *pri_ctx = (struct pri_context *)retry_data->user_data;
 
     if (result == QTI_SUCCESS) {
-        DBG("[%s] start data call return OK ", gcd->modemPath);
+        DBG("[%s] cid %u start data call return OK ", gcd->modemPath, gcd->active_context);
         gcd->state = STATE_ENABLING;
     }
     else {
-        ofono_error("[%s] start data call return failure ", gcd->modemPath);
-        gcd->active_context = -1;
-        gcd->state = STATE_IDLE;
+        ofono_error("[%s] cid %u start data call return failure ", gcd->modemPath, gcd->active_context);
+
+        ofono_gprs_set_permanent(pri_ctx, 0, 0);
+        set_context_disconnected(gcd);
         CALLBACK_WITH_FAILURE(cb, retry_data->user_data);
     }
 
@@ -248,11 +275,13 @@ gboolean qti_start_data_call_cb(int result, gpointer user_data)
 static gboolean qti_activate_primary_delay(gpointer data)
 {
     struct gprs_activate_primary_data* gap_data = (struct gprs_activate_primary_data*)data;
+    struct pri_context * pri_ctx = NULL;
 
     struct ofono_gprs_context *gc = gap_data->gc;
     const struct ofono_gprs_primary_context *ctx = gap_data->ctx;
     ofono_gprs_context_cb_t cb = gap_data->cb;
     void *user_data = gap_data->user_data;
+    pri_ctx = (struct pri_context *)user_data;
     struct qti_retry_data* start_call_retry_data;
 
     struct gprs_context_data *gcd = ofono_gprs_context_get_data(gc);
@@ -264,6 +293,8 @@ static gboolean qti_activate_primary_delay(gpointer data)
     gcd->active_context = ctx->cid;
     gcd->gprs_cb = cb;
     gcd->cb_data = user_data;
+    gcd->call_end_reason_permanent = 0;
+    gcd->call_end_reason_throttled_time_in_sec = 0;
 
     gcd->call_params.ip_family = to_mmclient_proto(ctx->proto);
     if (gcd->call_params.ip_family == -1)
@@ -278,7 +309,8 @@ static gboolean qti_activate_primary_delay(gpointer data)
     strncpy(gcd->call_params.user_name, ctx->username, strlen(ctx->username));
     strncpy(gcd->call_params.password, ctx->password, strlen(ctx->password));
 
-    DBG("[%s] apn: %s, username: %s, password: %s", gcd->modemPath, ctx->apn, ctx->username, ctx->password);
+    DBG("[%s] cid %u apn: %s, username: %s, password: %s", gcd->modemPath,
+            gcd->active_context, ctx->apn, ctx->username, ctx->password);
 
     start_call_retry_data = g_try_new0(struct qti_retry_data, 1);
 
@@ -292,7 +324,7 @@ static gboolean qti_activate_primary_delay(gpointer data)
     start_call_retry_data->user_cb = cb;
     start_call_retry_data->user_data = user_data;
     snprintf(start_call_retry_data->name, sizeof(start_call_retry_data->name),
-            "[%s] trying to start data call", gcd->modemPath);
+            "[%s] cid %u trying to start data call", gcd->modemPath, gcd->active_context);
 
     qti_retry_method_invoke(start_call_retry_data);
     g_free(gap_data);
@@ -300,9 +332,12 @@ static gboolean qti_activate_primary_delay(gpointer data)
     return FALSE;
 
 error:
-    gcd->active_context = -1;
+
+    ofono_gprs_set_permanent(pri_ctx, 0, 0);
+    set_context_disconnected(gcd);
     CALLBACK_WITH_FAILURE(cb, user_data);
     g_free(gap_data);
+
     return FALSE;
 }
 
@@ -312,6 +347,7 @@ static void qti_activate_primary(struct ofono_gprs_context *gc,
                                 ofono_gprs_context_cb_t cb, void *user_data)
 {
     struct gprs_activate_primary_data* data;
+    struct pri_context * pri_ctx = (struct pri_context *)user_data;
 
     data = g_try_new0(struct gprs_activate_primary_data, 1);
     data->gc = gc;
@@ -319,7 +355,30 @@ static void qti_activate_primary(struct ofono_gprs_context *gc,
     data->cb = cb;
     data->user_data = user_data;
 
-    g_idle_add(qti_activate_primary_delay, data);
+    // reset
+    ofono_gprs_set_permanent(pri_ctx, 0, 0);
+
+    qti_get_data_handler_delay(gc, qti_activate_primary_delay, data);
+}
+
+
+static void qti_mmclient_release_data_handler(struct gprs_context_data *data)
+{
+    mmclient_status_t status;
+    DBG("");
+
+    // release the data handler
+    if (data->data_handle != NULL) {
+        status = mmclient_data_release_srvc_hndl(data->data_handle);
+        data->data_handle = NULL;
+        DBG("[%s] cid %u mmclient_data_release_srvc_hndl: status: %d", data->modemPath,
+                data->active_context, status);
+
+        if (status != MMCLIENT_SUCCESS) {
+            ofono_error("[%s] cid %u Can not release data service handle(%p)",
+                    data->modemPath, data->active_context, data->data_handle);
+        }
+    }
 }
 
 
@@ -329,16 +388,16 @@ static gboolean qti_disconnet_data_call(gpointer user_data)
     struct gprs_context_data *gcd = ofono_gprs_context_get_data(gc);
     mmclient_status_t status;
 
-    DBG("[%s]", gcd->modemPath);
+    DBG("[%s] cid %u", gcd->modemPath, gcd->active_context);
 
     status = mmclient_data_stop_call(gcd->data_handle);
 
     if (status == MMCLIENT_SUCCESS) {
-        DBG("[%s] calling stop call OK ", gcd->modemPath);
+        DBG("[%s] cid %u calling stop call OK ", gcd->modemPath, gcd->active_context);
         return TRUE;
     }
     else {
-        DBG("[%s] calling stop call failure", gcd->modemPath);
+        DBG("[%s] cid %u calling stop call failure", gcd->modemPath, gcd->active_context);
         return FALSE;
     }
 }
@@ -349,14 +408,16 @@ gboolean qti_disconnet_data_call_cb(int result, gpointer user_data)
     struct ofono_gprs_context *gc = (struct ofono_gprs_context *)retry_data->data;
     struct gprs_context_data *gcd = ofono_gprs_context_get_data(gc);
     ofono_gprs_context_cb_t cb = retry_data->user_cb;
+    struct pri_context *pri_ctx = (struct pri_context *)retry_data->user_data;
     gint active_ctx_cid;
 
     if (result == QTI_SUCCESS) {
-        DBG("[%s] disconnect data call return OK ", gcd->modemPath);
+        DBG("[%s] cid %u disconnect data call return OK ", gcd->modemPath, gcd->active_context);
         gcd->state = STATE_DISABLING;
     }
     else {
-        ofono_error("[%s] disconnect data call return failure ", gcd->modemPath);
+        ofono_error("[%s] cid %u disconnect data call return failure ", gcd->modemPath, gcd->active_context);
+        ofono_gprs_set_permanent(pri_ctx, 0, 0);
         CALLBACK_WITH_FAILURE(cb, retry_data->user_data);
     }
 
@@ -380,7 +441,7 @@ static gboolean qti_deactivate_primary_delay(gpointer data)
 
     struct gprs_context_data *gcd_data = ofono_gprs_context_get_data(gc);
 
-    DBG("[%s] %s  cid %u", gcd_data->modemPath, __func__, cid);
+    DBG("[%s] cid %u %s", gcd_data->modemPath, cid, __func__);
 
     gcd_data->gprs_cb = cb;
     gcd_data->cb_data = user_data;
@@ -397,7 +458,8 @@ static gboolean qti_deactivate_primary_delay(gpointer data)
     stop_call_retry_data->user_cb = cb;
     stop_call_retry_data->user_data = user_data;
     snprintf(stop_call_retry_data->name, sizeof(stop_call_retry_data->name),
-            "[%s] trying to disconnect data call", gcd_data->modemPath);
+            "[%s] cid %u trying to disconnect data call",
+            gcd_data->modemPath, gcd_data->active_context);
 
     qti_retry_method_invoke(stop_call_retry_data);
 
@@ -418,7 +480,7 @@ static void qti_deactivate_primary(struct ofono_gprs_context *gc,
     data->cid = cid;
     data->cb = cb;
     data->user_data = user_data;
-    g_idle_add(qti_deactivate_primary_delay, data);
+    qti_deactivate_primary_delay(data);
 }
 
 
@@ -428,16 +490,16 @@ static gboolean qti_get_data_call_info(gpointer user_data)
     struct gprs_context_data *gcd = ofono_gprs_context_get_data(gc);
     mmclient_status_t status;
 
-    DBG("[%s]", gcd->modemPath);
+    DBG("[%s] cid %u", gcd->modemPath, gcd->active_context);
 
     status = mmclient_data_get_call_info(gcd->data_handle, &gcd->call_info);
 
     if (status == MMCLIENT_SUCCESS) {
-        DBG("[%s] get data call info return OK ", gcd->modemPath);
+        DBG("[%s] cid %u get data call info return OK ", gcd->modemPath, gcd->active_context);
         return TRUE;
     }
     else {
-        DBG("[%s] get data call info failure", gcd->modemPath);
+        DBG("[%s] cid %u get data call info failure", gcd->modemPath, gcd->active_context);
         return FALSE;
     }
 }
@@ -456,16 +518,17 @@ gboolean qti_get_data_call_info_cb(int result, gpointer user_data)
     if (result == QTI_SUCCESS) {
 
         num_addrs = gcd->call_info.num_addrs;
-        DBG("[%s] num_addrs=%d", gcd->modemPath, num_addrs);
+        DBG("[%s] cid %u num_addrs=%d", gcd->modemPath, gcd->active_context, num_addrs);
+
         if (num_addrs < 1) {
-            ofono_error("The IP address number is 0");
+            ofono_error("[%s] cid %u The IP address number is 0", gcd->modemPath, gcd->active_context);
             goto error;
         }
 
         strncpy (iface, gcd->call_info.iface, sizeof(iface));
-        DBG("[%s] interface=%s", gcd->modemPath, iface);
+        DBG("[%s] cid %u interface=%s", gcd->modemPath, gcd->active_context, iface);
         if (strlen(iface) == 0) {
-            ofono_error(" Call information is NULL");
+            ofono_error("[%s] cid %u  Call information is NULL", gcd->modemPath, gcd->active_context);
             goto error;
         }
 
@@ -477,17 +540,18 @@ gboolean qti_get_data_call_info_cb(int result, gpointer user_data)
             retVal = gprs_context_set_ipv6_settings(gc, &(gcd->call_info.addrs[0]));
 
         if (retVal != 0) {
-            ofono_error("can not set up IP information");
+            ofono_error("[%s] cid %u can not set up IP information", gcd->modemPath, gcd->active_context);
             goto error;
         }
         else {
-            DBG("[%s] get data call info return OK ", gcd->modemPath);
+            DBG("[%s] cid %u get data call info return OK ", gcd->modemPath, gcd->active_context);
             goto success;
         }
 
     }
     else {
-        ofono_error("[%s] %s: Can not get call info from modem manager!", gcd->modemPath, __func__);
+        ofono_error("[%s] cid %u  %s: Can not get call info from modem manager!",
+                gcd->modemPath, gcd->active_context, __func__);
         goto error;
     }
 
@@ -520,16 +584,16 @@ static gboolean qti_get_data_call_disconnect_reason(gpointer user_data)
     struct gprs_context_data *gcd = ofono_gprs_context_get_data(gc);
     mmclient_status_t status;
 
-    DBG("[%s]", gcd->modemPath);
+    DBG("[%s] cid %u", gcd->modemPath, gcd->active_context);
 
     status = mmclient_data_get_call_end_reason(gcd->data_handle, &(gcd->ce));
 
     if (status == MMCLIENT_SUCCESS) {
-        DBG("[%s] get data call disconnect reason return OK ", gcd->modemPath);
+        DBG("[%s] cid %u get data call disconnect reason return OK ", gcd->modemPath, gcd->active_context);
         return TRUE;
     }
     else {
-        DBG("[%s] get data call disconnect reason failure", gcd->modemPath);
+        DBG("[%s] cid %u get data call disconnect reason failure", gcd->modemPath, gcd->active_context);
         return FALSE;
     }
 }
@@ -544,21 +608,39 @@ gboolean qti_get_data_call_disconnect_reason_cb(int result, gpointer user_data)
 
         if (gcd->ce.ip_family == MMCLIENT_IP_FAMILY_V4) {
             mmclient_ce_info_t ip4 = gcd->ce.ip4;
-            ofono_error("[%s] %s Ip4 call disconnected. type: %d code: %d", gcd->modemPath, __func__, ip4.type, ip4.code);
+            ofono_error("[%s] cid %u %s Ip4 call disconnected. type: %d code: %d permanent: %d, throttled_time(Milliseconds): %d",
+                    gcd->modemPath, gcd->active_context, __func__, ip4.type, ip4.code,
+                    gcd->ce.is_ipv4_reason_permanent,
+                    gcd->ce.throttle_info.remaining_ipv4_throttled_time);
+
+            gcd->call_end_reason_permanent = gcd->ce.is_ipv4_reason_permanent;
+            gcd->call_end_reason_throttled_time_in_sec = gcd->ce.throttle_info.remaining_ipv4_throttled_time / 1000;
         }
         else if (gcd->ce.ip_family == MMCLIENT_IP_FAMILY_V6)    {
             mmclient_ce_info_t ip6 = gcd->ce.ip6;
-            ofono_error("[%s] %s Ip6 call disconnected. type: %d code: %d", gcd->modemPath, __func__, ip6.type, ip6.code);
+            ofono_error("[%s] cid %u %s Ip6 call disconnected. type: %d code: %d permanent: %d, throttled_time(Milliseconds): %d",
+                    gcd->modemPath, gcd->active_context, __func__, ip6.type, ip6.code,
+                    gcd->ce.is_ipv6_reason_permanent,
+                    gcd->ce.throttle_info.remaining_ipv6_throttled_time);
+
+            gcd->call_end_reason_permanent = gcd->ce.is_ipv6_reason_permanent;
+            gcd->call_end_reason_throttled_time_in_sec = gcd->ce.throttle_info.remaining_ipv6_throttled_time / 1000;
         }
         else if (gcd->ce.ip_family == MMCLIENT_IP_FAMILY_V4V6) {
             mmclient_ce_info_t ip6 = gcd->ce.ip6;
             mmclient_ce_info_t ip4 = gcd->ce.ip4;
-            ofono_error("[%s] %s Ip4 call disconnected. type: %d code: %d", gcd->modemPath, __func__, ip4.type, ip4.code);
-            ofono_error("[%s] %s Ip6 call disconnected. type: %d code: %d", gcd->modemPath, __func__, ip6.type, ip6.code);
+            ofono_error("[%s] cid %u %s Ip4 call disconnected. type: %d code: %d permanent: %d, throttled_time(Milliseconds): %d",
+                    gcd->modemPath, gcd->active_context, __func__, ip4.type, ip4.code,
+                    gcd->ce.is_ipv4_reason_permanent,
+                    gcd->ce.throttle_info.remaining_ipv4_throttled_time);
+            ofono_error("[%s] cid %u %s Ip6 call disconnected. type: %d code: %d permanent: %d, throttled_time(Milliseconds): %d",
+                    gcd->modemPath, gcd->active_context, __func__, ip6.type, ip6.code,
+                    gcd->ce.is_ipv6_reason_permanent,
+                    gcd->ce.throttle_info.remaining_ipv6_throttled_time);
         }
     }
     else {
-        ofono_error("[%s] get data call disconnect reason return failure ", gcd->modemPath);
+        ofono_error("[%s] cid %u get data call disconnect reason return failure ", gcd->modemPath, gcd->active_context);
     }
 
     g_free(retry_data);
@@ -581,6 +663,7 @@ void qti_mmclient_data_cb_func_t(mmclient_data_hndl_t *data_hndl , void *user_da
     struct ofono_gprs_context *gc;
     struct gprs_context_data *data;
     struct qti_retry_data *retry_data;
+    struct pri_context * pri_ctx = NULL;
 
     uint32_t num_addrs;
     char iface[MMCLIENT_MAX_IFACE_NAME_LEN + 1];
@@ -599,20 +682,22 @@ void qti_mmclient_data_cb_func_t(mmclient_data_hndl_t *data_hndl , void *user_da
 
     gc = user_data;
     data = ofono_gprs_context_get_data(gc);
+    pri_ctx = (struct pri_context *)data->cb_data;
 
     if (data == NULL) {
         ofono_info("[%s] invalid mmclient_data_cb. gprs-context data is NULL ",  __func__);
         return;
     }
 
-    DBG("[%s] %s", data->modemPath, __func__);
+    DBG("[%s] cid %u %s", data->modemPath, data->active_context, __func__);
 
     retry_data = g_try_new0(struct qti_retry_data, 1);
 
     switch (evt)
     {
     case MMCLIENT_DATA_EVT_NET_NO_NET:  // Call disconnected
-        ofono_error("[%s] Data Call Disconnected. data_handl %p ", data->modemPath, data_hndl);
+        ofono_error("[%s] cid %u Data Call Disconnected. data_handl %p ", data->modemPath,
+                        data->active_context, data_hndl);
 
         retry_data->retries = &(data->get_call_disconnect_reason_retries);
         retry_data->maxRetries = MAX_DISCONNECT_REASON_RETRIES;
@@ -620,41 +705,47 @@ void qti_mmclient_data_cb_func_t(mmclient_data_hndl_t *data_hndl , void *user_da
         retry_data->cb = qti_get_data_call_disconnect_reason_cb;
         retry_data->func = qti_get_data_call_disconnect_reason;
         retry_data->data = gc;
-        snprintf(retry_data->name, sizeof(retry_data->name), "[%s] trying to get disconnect reason", data->modemPath);
+        snprintf(retry_data->name, sizeof(retry_data->name),
+                "[%s] cid %u trying to get disconnect reason", data->modemPath, data->active_context);
 
         qti_retry_method_invoke(retry_data);
 
         if (data->state == STATE_DISABLING) {
+            ofono_gprs_set_permanent(pri_ctx, 1, 0);
+            set_context_disconnected(data);
             CALLBACK_WITH_SUCCESS(data->gprs_cb, data->cb_data);
         }
         else if (data->state == STATE_ENABLING) {
+
+            ofono_gprs_set_permanent(pri_ctx,
+                    data->call_end_reason_permanent, data->call_end_reason_throttled_time_in_sec);
+            set_context_disconnected(data);
             CALLBACK_WITH_FAILURE(data->gprs_cb, data->cb_data);
         }
         else if (data->state == STATE_ACTIVE) {
 
-            ofono_info("[%s] %s unsolicited call disconnect", data->modemPath, __func__);
-            ofono_gprs_context_deactivated(gc, data->active_context);
+            ofono_info("[%s] cid %u %s unsolicited call disconnect", data->modemPath, data->active_context, __func__);
+            set_context_disconnected(data);
+            ofono_gprs_context_deactivated_v2(gc, data->active_context,
+                    data->call_end_reason_permanent, data->call_end_reason_throttled_time_in_sec);
         }
-
-        data->active_context = -1;
-        data->state = STATE_IDLE;
 
         break;
 
     case MMCLIENT_DATA_EVT_NET_DELADDR:       //Address was removed from the interface
-        DBG("[%s] Address deleted", data->modemPath);
+        DBG("[%s] cid %u Address deleted", data->modemPath, data->active_context);
         break;
 
     case MMCLIENT_DATA_EVT_NET_NEWADDR:       // A new address was added on an existing call
-        DBG("[%s] New address added", data->modemPath);
+        DBG("[%s] cid %u New address added", data->modemPath, data->active_context);
         goto get_call_info;
 
     case MMCLIENT_DATA_EVT_NET_RECONFIGURED:  // Existing call address was reconfigured
-        DBG("[%s] address reconfigured", data->modemPath);
+        DBG("[%s] cid %u address reconfigured", data->modemPath, data->active_context);
         goto get_call_info;
 
     case MMCLIENT_DATA_EVT_NET_IS_CONN:       // call connected
-        DBG("[%s] Call connected", data->modemPath);
+        DBG("[%s] cid %u Call connected", data->modemPath, data->active_context);
         goto get_call_info;
     }
     return;
@@ -670,7 +761,8 @@ get_call_info:
 
     retry_data->user_cb = data->gprs_cb;
     retry_data->user_data = data->cb_data;
-    snprintf(retry_data->name, sizeof(retry_data->name), "[%s] trying to get data call info", data->modemPath);
+    snprintf(retry_data->name, sizeof(retry_data->name),
+            "[%s] cid %u trying to get data call info", data->modemPath, data->active_context);
 
     qti_retry_method_invoke(retry_data);
 }
@@ -684,11 +776,12 @@ static gboolean qti_get_data_handler(gpointer user_data)
     gcd->data_handle = mmclient_data_get_srvc_hndl(gcd->nad_handle, qti_mmclient_data_cb_func_t, gc);
 
     if (gcd->data_handle != NULL) {
-        DBG("[%s] get data handle OK. data_handler: %s ", gcd->modemPath, gcd->data_handle);
+        DBG("[%s] cid %u get data handle OK. data_handler: %s ",
+                gcd->modemPath, gcd->active_context, gcd->data_handle);
         return TRUE;
     }
     else {
-        DBG("[%s] %s: get data handle failed", gcd->modemPath, __func__);
+        DBG("[%s] cid %u %s: get data handle failed", gcd->modemPath, gcd->active_context, __func__);
         return FALSE;
     }
 }
@@ -698,12 +791,16 @@ gboolean qti_get_data_handler_cb(int result, gpointer user_data)
     struct qti_retry_data* retry_data = user_data;
     struct ofono_gprs_context *gc = (struct ofono_gprs_context *)retry_data->data;
     struct gprs_context_data *gcd = ofono_gprs_context_get_data(gc);
+    qti_activate_primary_t cb = retry_data->user_cb;
 
     if (result == QTI_SUCCESS) {
-         ofono_info("[%s] %s data_handle: %p", gcd->modemPath, __func__, gcd->data_handle);
+         ofono_info("[%s] cid %u %s data_handle: %p", gcd->modemPath, gcd->active_context,
+                      __func__, gcd->data_handle);
+         cb(retry_data->user_data);
     }
     else {
-        ofono_error("[%s] %s: failed to get data handle", gcd->modemPath, __func__);
+        ofono_error("[%s] cid %u %s: failed to get data handle", gcd->modemPath,
+                    gcd->active_context, __func__);
     }
     g_free(retry_data);
 }
@@ -711,13 +808,15 @@ gboolean qti_get_data_handler_cb(int result, gpointer user_data)
 #define MAX_DATA_HANDLE_RETRIES 20
 #define DATA_HANDLE_RETRY_TIME_S 5
 
-static gboolean qti_get_data_handler_delay(gpointer user_data)
+static gboolean qti_get_data_handler_delay(gpointer user_data,
+                        qti_activate_primary_t activate_fun,
+                        gpointer activate_data)
 {
     struct ofono_gprs_context *gc = user_data;
     struct gprs_context_data *data = ofono_gprs_context_get_data(gc);
     struct qti_retry_data *data_handle_retry_data;
 
-    DBG("[%s] %s", data->modemPath, __func__);
+    DBG("[%s] cid %u %s", data->modemPath, data->active_context, __func__);
 
     data_handle_retry_data = g_try_new0(struct qti_retry_data, 1);
 
@@ -727,7 +826,12 @@ static gboolean qti_get_data_handler_delay(gpointer user_data)
     data_handle_retry_data->cb = qti_get_data_handler_cb;
     data_handle_retry_data->func = qti_get_data_handler;
     data_handle_retry_data->data = gc;
-    snprintf(data_handle_retry_data->name, sizeof(data_handle_retry_data->name), "[%s] trying to get data handler", data->modemPath);
+
+    data_handle_retry_data->user_cb = activate_fun;
+    data_handle_retry_data->user_data = activate_data;
+
+    snprintf(data_handle_retry_data->name, sizeof(data_handle_retry_data->name),
+            "[%s] cid %u trying to get data handler", data->modemPath, data->active_context);
 
     qti_retry_method_invoke(data_handle_retry_data);
 
@@ -759,26 +863,14 @@ static int qti_gprs_context_probe(struct ofono_gprs_context *gc,
     }
 
     DBG("[%s] %s gcd->nad_handle: %s", gcd->modemPath, __func__, gcd->nad_handle);
-    g_idle_add(qti_get_data_handler_delay, gc);
     return 0;
 
 }
 
+
 static void qti_gprs_context_remove(struct ofono_gprs_context *gc)
 {
     struct gprs_context_data *data = ofono_gprs_context_get_data(gc);
-    struct ofono_modem *modem;
-    mmclient_status_t status;
-
-    // release the data handler
-    status = mmclient_data_release_srvc_hndl(data->data_handle);
-    DBG("mmclient_data_release_srvc_hndl: status: %d", status);
-
-    if (status != MMCLIENT_SUCCESS) {
-        modem = ofono_gprs_context_get_modem(gc);
-        ofono_error("Can not release data service handle(%p)", data->data_handle);
-    }
-
     ofono_gprs_context_set_data(gc, NULL);
     g_free(data);
 }

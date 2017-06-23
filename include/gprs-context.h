@@ -86,6 +86,11 @@ struct ofono_gprs_context_driver {
 void ofono_gprs_context_deactivated(struct ofono_gprs_context *gc,
 					unsigned int id);
 
+void ofono_gprs_context_deactivated_v2(struct ofono_gprs_context *gc,
+					unsigned int id,
+					unsigned int permanent,
+					unsigned int throttled_time);
+
 int ofono_gprs_context_driver_register(
 				const struct ofono_gprs_context_driver *d);
 void ofono_gprs_context_driver_unregister(
