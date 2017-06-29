@@ -75,7 +75,7 @@ static mmclient_sys_cb_info_t *sys_cb_info = NULL;
 #define NAD_STATUS_RETRY_TIME_S     5
 #define MAX_NAD_HANDLE_RETRIES      20
 #define NAD_HANDLE_RETRY_TIME_S     5
-#define MAX_INTERNET_CONTEXT_COUNT  2
+#define MAX_INTERNET_CONTEXT_COUNT  10
 #define MAX_IMS_CONTEXT_COUNT       1
 #define MAX_MMS_CONTEXT_COUNT       0
 #define MAX_WAP_CONTEXT_COUNT       0
