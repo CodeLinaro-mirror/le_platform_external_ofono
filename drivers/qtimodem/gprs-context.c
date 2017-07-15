@@ -786,9 +786,8 @@ void qti_mmclient_data_cb_func_t(mmclient_data_hndl_t *data_hndl , void *user_da
         else if (data->state == STATE_ACTIVE) {
 
             ofono_info("[%s] cid %u %s unsolicited call disconnect", data->modemPath, data->active_context, __func__);
+            ofono_gprs_context_deactivated_v2(gc, data->active_context, 0, 0);
             set_context_disconnected(data);
-            ofono_gprs_context_deactivated_v2(gc, data->active_context,
-                    data->call_end_reason_permanent, data->call_end_reason_throttled_time_in_sec);
         }
 
         break;
