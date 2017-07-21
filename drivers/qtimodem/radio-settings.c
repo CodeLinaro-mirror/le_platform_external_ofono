@@ -330,10 +330,10 @@ static struct ofono_radio_settings_driver driver = {
     .name           = QTIMODEM,
     .probe          = qti_radio_settings_probe,
     .remove         = qti_radio_settings_remove,
-    .query_rat_mode  = qti_query_rat_mode,
-    .set_rat_mode    = qti_set_rat_mode,
-    .query_band      = qti_query_band,
-    .set_band        = qti_set_band,
+    //.query_rat_mode  = qti_query_rat_mode,
+    //.set_rat_mode    = qti_set_rat_mode,
+    //.query_band      = qti_query_band,
+    //.set_band        = qti_set_band,
 
 };
 
