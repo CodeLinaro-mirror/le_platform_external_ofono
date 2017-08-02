@@ -350,7 +350,7 @@ static void qti_activate_primary(struct ofono_gprs_context *gc,
     struct pri_context * pri_ctx = (struct pri_context *)user_data;
     struct gprs_context_data *gcd = ofono_gprs_context_get_data(gc);
 
-    ofono_info("[%s] %s cid %u", __func__, gcd->modemPath, ctx->cid);
+    ofono_info("[%s] %s cid %u", gcd->modemPath, __func__, ctx->cid);
 
     data = g_try_new0(struct gprs_activate_primary_data, 1);
     data->gc = gc;
@@ -446,7 +446,7 @@ static gboolean qti_deactivate_primary_delay(gpointer data)
 
     struct gprs_context_data *gcd_data = ofono_gprs_context_get_data(gc);
 
-    DBG("[%s] cid %u %s", gcd_data->modemPath, cid, __func__);
+    ofono_info("[%s] %s cid %u", gcd_data->modemPath, __func__, cid);
 
     gcd_data->gprs_cb = cb;
     gcd_data->cb_data = user_data;
@@ -757,7 +757,7 @@ void qti_mmclient_data_cb_func_t(mmclient_data_hndl_t *data_hndl , void *user_da
     switch (evt)
     {
     case MMCLIENT_DATA_EVT_NET_NO_NET:  // Call disconnected
-        ofono_error("[%s] cid %u Data Call Disconnected. data_handl %p ", data->modemPath,
+        ofono_info("[%s] cid %u Data Call Disconnected. data_handl %p ", data->modemPath,
                         data->active_context, data_hndl);
 
         retry_data->retries = &(data->get_call_disconnect_reason_retries);
@@ -793,19 +793,19 @@ void qti_mmclient_data_cb_func_t(mmclient_data_hndl_t *data_hndl , void *user_da
         break;
 
     case MMCLIENT_DATA_EVT_NET_DELADDR:       //Address was removed from the interface
-        DBG("[%s] cid %u Address deleted", data->modemPath, data->active_context);
+        ofono_info("[%s] cid %u Address deleted", data->modemPath, data->active_context);
         break;
 
     case MMCLIENT_DATA_EVT_NET_NEWADDR:       // A new address was added on an existing call
-        DBG("[%s] cid %u New address added", data->modemPath, data->active_context);
+    	ofono_info("[%s] cid %u New address added", data->modemPath, data->active_context);
         goto get_call_info;
 
     case MMCLIENT_DATA_EVT_NET_RECONFIGURED:  // Existing call address was reconfigured
-        DBG("[%s] cid %u address reconfigured", data->modemPath, data->active_context);
+    	ofono_info("[%s] cid %u address reconfigured", data->modemPath, data->active_context);
         goto get_call_info;
 
     case MMCLIENT_DATA_EVT_NET_IS_CONN:       // call connected
-        DBG("[%s] cid %u Call connected", data->modemPath, data->active_context);
+    	ofono_info("[%s] cid %u Call connected", data->modemPath, data->active_context);
         goto get_call_info;
     }
     return;

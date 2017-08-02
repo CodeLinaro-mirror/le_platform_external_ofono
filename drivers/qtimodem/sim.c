@@ -403,7 +403,7 @@ static gboolean qti_read_sim_attributes_cb(int result, gpointer user_data)
     DBG("[%s] %s: file_len: %d rec_len :%d rec_count:%d", sd->modemPath, __func__, file_len, rec_len, rec_count);
 
     if (!file_valid ||(file_len < 0) || (result != QTI_SUCCESS))  {
-        ofono_error("[%s] %s: failed to read %s data", sd->modemPath, __func__, property_data->field_name);
+        ofono_error("[%s] %s: failed to read %04x data", sd->modemPath, __func__, property_data->sim_file_info.file_id);
         CALLBACK_WITH_FAILURE(cb, -1, -1, -1, NULL, EF_STATUS_INVALIDATED, retry_data->user_data);
         goto finish;
     }

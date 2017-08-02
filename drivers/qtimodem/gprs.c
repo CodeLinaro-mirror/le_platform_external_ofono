@@ -104,7 +104,7 @@ static void qti_gprs_nw_reg_status_change_cb(struct ofono_netreg *netreg,
     attached = (nw_status == NETWORK_REGISTRATION_STATUS_REGISTERED)
              || (nw_status == NETWORK_REGISTRATION_STATUS_ROAMING);
 
-    DBG("[%s] %s attached %d, ofono attached %d notify status %d",
+    ofono_info("[%s] %s attached %d, ofono attached %d notify status %d",
             data->modemPath, __func__, attached, data->ofono_attached, notify_status);
 
     if (notify_status) {
