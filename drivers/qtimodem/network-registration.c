@@ -267,8 +267,8 @@ static void qti_nw_reg_status_watch_cb(gpointer data, gpointer user_data)
     }
 }
 
-static void qti_nw_status_notify(struct ofono_error *error, int status, int lac,
-                    int ci, int tech, gpointer user_data)
+static void qti_nw_status_notify(const struct ofono_error *error, int status, int lac,
+                    int ci, int tech, void *user_data)
 {
     struct ofono_netreg *netreg = user_data;
     struct netreg_data *data = ofono_netreg_get_data(netreg);

@@ -334,7 +334,7 @@ static void qti_read_imsi(struct ofono_sim *sim, ofono_sim_imsi_cb_t cb, void *u
 }
 
 static void create_fileid_data(struct ofono_sim *sim, int fileid,
-                    const unsigned char **sim_path,
+                    uint8_t *sim_path,
                     unsigned int *path_len)
 {
     const unsigned char path[3][4] = {
