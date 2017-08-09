@@ -57,6 +57,12 @@ struct gsm_data {
 	gboolean match_found;
 	gboolean allow_duplicates;
 };
+struct qti_provider_data {
+	const char *match_mcc;
+	const char *match_mnc;
+	char *provider_name;
+	gboolean match_found;
+};
 
 struct cdma_data {
 	const char *match_sid;
@@ -643,3 +649,147 @@ char *mbpi_lookup_cdma_provider_name(const char *sid, GError **error)
 
 	return cdma.provider_name;
 }
+
+static void qti_network_id_handler(GMarkupParseContext *context,
+				struct qti_provider_data *provider,
+				const gchar **attribute_names,
+				const gchar **attribute_values,
+				GError **error)
+{
+	const char *mcc = NULL, *mnc = NULL;
+	int i;
+	for (i = 0; attribute_names[i]; i++) {
+		if (g_str_equal(attribute_names[i], "mcc") == TRUE)
+			mcc = attribute_values[i];
+		if (g_str_equal(attribute_names[i], "mnc") == TRUE)
+			mnc = attribute_values[i];
+
+	}
+
+	if (mcc == NULL) {
+		mbpi_g_set_error(context, error, G_MARKUP_ERROR,
+					G_MARKUP_ERROR_MISSING_ATTRIBUTE,
+					"Missing attribute: mcc");
+		return;
+	}
+
+	if (mnc == NULL) {
+		mbpi_g_set_error(context, error, G_MARKUP_ERROR,
+					G_MARKUP_ERROR_MISSING_ATTRIBUTE,
+					"Missing attribute: mnc");
+		return;
+	}
+
+	if (g_str_equal(mcc, provider->match_mcc) &&g_str_equal(mnc, provider->match_mnc))
+		provider->match_found = TRUE;
+
+}
+
+static void qti_start(GMarkupParseContext *context, const gchar *element_name,
+			const gchar **attribute_names,
+			const gchar **attribute_values,
+			gpointer userdata, GError **error)
+{
+         if (g_str_equal(element_name, "network-id")) {
+		struct qti_provider_data *provider_data = userdata;
+		if (provider_data->match_found == TRUE)
+			return;
+
+		qti_network_id_handler(context, provider_data, attribute_names,
+					attribute_values, error);
+            }
+
+}
+
+static const GMarkupParser qti_parser = {
+	qti_start,
+	NULL,
+	NULL,
+	NULL,
+	NULL,
+};
+
+static void qti_provider_start(GMarkupParseContext *context,
+				const gchar *element_name,
+				const gchar **attribute_names,
+				const gchar **attribute_values,
+				gpointer userdata, GError **error)
+{
+	if (g_str_equal(element_name, "name")) {
+		struct qti_provider_data *provider_data = userdata;
+		g_free(provider_data->provider_name);
+		provider_data->provider_name = NULL;
+		g_markup_parse_context_push(context, &text_parser,&provider_data->provider_name);
+	} else if (g_str_equal(element_name, "cdma")) {
+		g_markup_parse_context_push(context, &skip_parser, NULL);
+	    }
+	else if (g_str_equal(element_name, "gsm")) {
+		g_markup_parse_context_push(context, &qti_parser, userdata);
+	    }
+}
+
+static void qti_provider_end(GMarkupParseContext *context,
+					const gchar *element_name,
+					gpointer userdata, GError **error)
+{
+	if (g_str_equal(element_name, "name") ||
+				g_str_equal(element_name, "gsm") ||
+				g_str_equal(element_name, "cdma"))
+		g_markup_parse_context_pop(context);
+}
+
+ static const GMarkupParser qti_provider_parser = {
+	qti_provider_start,
+	qti_provider_end,
+	NULL,
+	NULL,
+	NULL,
+};
+
+static void toplevel_qti_provider_start(GMarkupParseContext *context,
+					const gchar *element_name,
+					const gchar **atribute_names,
+					const gchar **attribute_values,
+					gpointer userdata, GError **error)
+{
+	struct qti_provider_data *data = userdata;
+
+	if (g_str_equal(element_name, "provider") == FALSE)
+		return;
+	if (data->match_found == TRUE)
+		g_markup_parse_context_push(context, &skip_parser, NULL);
+	else
+		g_markup_parse_context_push(context, &qti_provider_parser, data);
+}
+
+static void toplevel_qti_provider_end(GMarkupParseContext *context,
+					const gchar *element_name,
+					gpointer userdata, GError **error)
+{
+	if (g_str_equal(element_name, "provider"))
+		g_markup_parse_context_pop(context);
+}
+
+static const GMarkupParser toplevel_qti_provider_parser = {
+	toplevel_qti_provider_start,
+	toplevel_qti_provider_end,
+	NULL,
+	NULL,
+	NULL,
+};
+
+char *mbpi_lookup_provider_name(const char *mcc, const char *mnc, GError **error)
+{
+        struct qti_provider_data provider_data;
+        memset(&provider_data, 0, sizeof(provider_data));
+        ofono_info("[%s]  mcc = %s mnc = %s\n",  __func__, mcc, mnc);
+        provider_data.match_mcc = mcc;
+        provider_data.match_mnc = mnc;
+        if (mbpi_parse(&toplevel_qti_provider_parser, &provider_data, error) == FALSE) {
+		g_free(provider_data.provider_name);
+		provider_data.provider_name = NULL;
+        }
+        ofono_info("[%s]  provider_name = %s\n",  __func__,provider_data.provider_name);
+        return provider_data.provider_name;
+}
+

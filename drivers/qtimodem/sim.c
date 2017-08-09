@@ -45,6 +45,7 @@
 #include <ofono/modem.h>
 #include <ofono/sim.h>
 #include <plugins/qti.h>
+#include <plugins/mbpi.h>
 #include "qtimodem.h"
 #include "simutil.h"
 #include <time.h>
@@ -122,6 +123,9 @@ static gboolean qti_check_card_present(struct sim_data *sd, mmclient_sim_availab
 
 static void qti_store_sim_properties(mmclient_sim_properties_t *sim_properties, struct sim_data *sd)
 {
+    GError *error = NULL;
+    char *provider_name;
+
     if (sim_properties == NULL) {
         DBG("[%s] sim_properties is NULL", sd->modemPath);
         return;
@@ -167,43 +171,20 @@ static void qti_store_sim_properties(mmclient_sim_properties_t *sim_properties, 
         sd->sim_info.validity_mask |= MMCLIENT_SERVICE_PROVIDER_NAME_MASK;
     }
 
-    if (strcmp(sd->sim_info.mcc, "310") == 0 && strcmp(sd->sim_info.mnc, "038") == 0 ||
-        strcmp(sd->sim_info.mcc, "310") == 0 && strcmp(sd->sim_info.mnc, "090") == 0 ||
-        strcmp(sd->sim_info.mcc, "310") == 0 && strcmp(sd->sim_info.mnc, "150") == 0 ||
-        strcmp(sd->sim_info.mcc, "310") == 0 && strcmp(sd->sim_info.mnc, "410") == 0 ||
-        strcmp(sd->sim_info.mcc, "310") == 0 && strcmp(sd->sim_info.mnc, "560") == 0 ||
-        strcmp(sd->sim_info.mcc, "310") == 0 && strcmp(sd->sim_info.mnc, "680") == 0)
-    {
-        ofono_error("spn=A");
-        snprintf(sd->sim_info.spn, sizeof(sd->sim_info.spn), " %s", "AT&T");
-        sd->sim_info.validity_mask |= MMCLIENT_SERVICE_PROVIDER_NAME_MASK;
-    }
-    else if (strcmp(sd->sim_info.mcc, "310") == 0 && strcmp(sd->sim_info.mnc, "995") == 0 ||
-             strcmp(sd->sim_info.mcc, "311") == 0 && strcmp(sd->sim_info.mnc, "480") == 0)
-    {
-        ofono_error("spn=V");
-        snprintf(sd->sim_info.spn, sizeof(sd->sim_info.spn), " %s", "Verizon");
-        sd->sim_info.validity_mask |= MMCLIENT_SERVICE_PROVIDER_NAME_MASK;
-    }
-    else if (strcmp(sd->sim_info.mcc, "310") == 0 && strcmp(sd->sim_info.mnc, "026") == 0 ||
-             strcmp(sd->sim_info.mcc, "310") == 0 && strcmp(sd->sim_info.mnc, "160") == 0 ||
-             strcmp(sd->sim_info.mcc, "310") == 0 && strcmp(sd->sim_info.mnc, "200") == 0 ||
-             strcmp(sd->sim_info.mcc, "310") == 0 && strcmp(sd->sim_info.mnc, "210") == 0 ||
-             strcmp(sd->sim_info.mcc, "310") == 0 && strcmp(sd->sim_info.mnc, "220") == 0 ||
-             strcmp(sd->sim_info.mcc, "310") == 0 && strcmp(sd->sim_info.mnc, "230") == 0 ||
-             strcmp(sd->sim_info.mcc, "310") == 0 && strcmp(sd->sim_info.mnc, "240") == 0 ||
-             strcmp(sd->sim_info.mcc, "310") == 0 && strcmp(sd->sim_info.mnc, "250") == 0 ||
-             strcmp(sd->sim_info.mcc, "310") == 0 && strcmp(sd->sim_info.mnc, "260") == 0 ||
-             strcmp(sd->sim_info.mcc, "310") == 0 && strcmp(sd->sim_info.mnc, "270") == 0 ||
-             strcmp(sd->sim_info.mcc, "310") == 0 && strcmp(sd->sim_info.mnc, "310") == 0 ||
-             strcmp(sd->sim_info.mcc, "310") == 0 && strcmp(sd->sim_info.mnc, "490") == 0 ||
-             strcmp(sd->sim_info.mcc, "310") == 0 && strcmp(sd->sim_info.mnc, "580") == 0 ||
-             strcmp(sd->sim_info.mcc, "310") == 0 && strcmp(sd->sim_info.mnc, "660") == 0 ||
-             strcmp(sd->sim_info.mcc, "310") == 0 && strcmp(sd->sim_info.mnc, "800") == 0)
-    {
-        ofono_error("spn=T");
-        snprintf(sd->sim_info.spn, sizeof(sd->sim_info.spn), " %s", "T-Mobile");
-        sd->sim_info.validity_mask |= MMCLIENT_SERVICE_PROVIDER_NAME_MASK;
+    if ((sim_properties->mcc != NULL) && (sim_properties->mnc != NULL) && (sim_properties->spn == NULL)) {
+        provider_name = mbpi_lookup_provider_name(sim_properties->mcc, sim_properties->mnc,&error);
+        if (provider_name == NULL) {
+            if (error != NULL) {
+                ofono_error("Lookup failed: %s", error->message);
+                g_error_free(error);
+            } else
+                ofono_error("Provider Name Not found\n");
+        } else {
+            DBG("[%s] provider_name %s", sd->modemPath, provider_name);
+            snprintf(sd->sim_info.spn, sizeof(sd->sim_info.spn), " %s", provider_name);
+            sd->sim_info.validity_mask |= MMCLIENT_SERVICE_PROVIDER_NAME_MASK;
+            g_free(provider_name);
+        }
     }
 
     if (sim_properties->validity_mask & MMCLIENT_PIN_REQUIRED_MASK) {
