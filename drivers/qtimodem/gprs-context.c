@@ -75,6 +75,8 @@ struct gprs_context_data {
     int stop_call_retries;
     int get_call_info_retries;
     int get_call_disconnect_reason_retries;
+
+    GSList* retry_data_list;
 };
 
 struct gprs_activate_primary_data {
@@ -93,6 +95,9 @@ struct gprs_deactivate_primary_data {
 };
 
 typedef gboolean (*qti_activate_primary_t)(gpointer data);
+
+static GRecMutex lock;
+static GHashTable* hash_gcd;
 
 static gboolean qti_get_data_handler_delay(gpointer data);
 
@@ -265,7 +270,8 @@ gboolean qti_start_data_call_cb(int result, gpointer user_data)
         CALLBACK_WITH_FAILURE(cb, retry_data->user_data);
     }
 
-    g_free(retry_data);
+    retry_data->retry_src_id = 0;
+    gcd->retry_data_list = qti_retry_data_list_remove(gcd->modemPath, gcd->retry_data_list, retry_data);
 }
 
 #define MAX_START_DATA_CALL_RETRIES 3
@@ -326,6 +332,8 @@ static gboolean qti_activate_primary_delay(gpointer data)
     snprintf(start_call_retry_data->name, sizeof(start_call_retry_data->name),
             "[%s] cid %u trying to start data call", gcd->modemPath, gcd->active_context);
 
+    gcd->retry_data_list = qti_retry_data_list_append(gcd->modemPath,
+                        gcd->retry_data_list, start_call_retry_data);
     qti_retry_method_invoke(start_call_retry_data);
     g_free(gap_data);
 
@@ -426,7 +434,8 @@ gboolean qti_disconnet_data_call_cb(int result, gpointer user_data)
         CALLBACK_WITH_FAILURE(cb, retry_data->user_data);
     }
 
-    g_free(retry_data);
+    retry_data->retry_src_id = 0;
+    gcd->retry_data_list = qti_retry_data_list_remove(gcd->modemPath, gcd->retry_data_list, retry_data);
 }
 
 
@@ -466,6 +475,8 @@ static gboolean qti_deactivate_primary_delay(gpointer data)
             "[%s] cid %u trying to disconnect data call",
             gcd_data->modemPath, gcd_data->active_context);
 
+    gcd_data->retry_data_list = qti_retry_data_list_append(gcd_data->modemPath,
+                        gcd_data->retry_data_list, stop_call_retry_data);
     qti_retry_method_invoke(stop_call_retry_data);
 
     g_free(gdp_data);
@@ -568,7 +579,9 @@ success:
         CALLBACK_WITH_SUCCESS(cb, retry_data->user_data);
     }
     gcd->state = STATE_ACTIVE;
-    g_free(retry_data);
+
+    retry_data->retry_src_id = 0;
+    gcd->retry_data_list = qti_retry_data_list_remove(gcd->modemPath, gcd->retry_data_list, retry_data);
     return TRUE;
 
 error:
@@ -581,7 +594,8 @@ error:
         // stay in active
     }
 
-    g_free(retry_data);
+    retry_data->retry_src_id = 0;
+    gcd->retry_data_list = qti_retry_data_list_remove(gcd->modemPath, gcd->retry_data_list, retry_data);
     return FALSE;
 }
 
@@ -704,7 +718,8 @@ gboolean qti_get_data_call_disconnect_reason_cb(int result, gpointer user_data)
         ofono_error("[%s] cid %u get data call disconnect reason return failure ", gcd->modemPath, gcd->active_context);
     }
 
-    g_free(retry_data);
+    retry_data->retry_src_id = 0;
+    gcd->retry_data_list = qti_retry_data_list_remove(gcd->modemPath, gcd->retry_data_list, retry_data);
 }
 
 
@@ -741,14 +756,18 @@ void qti_mmclient_data_cb_func_t(mmclient_data_hndl_t *data_hndl , void *user_da
         return;
     }
 
-    gc = user_data;
-    data = ofono_gprs_context_get_data(gc);
-    pri_ctx = (struct pri_context *)data->cb_data;
+    data = (struct gprs_context_data *)user_data;
 
-    if (data == NULL) {
-        ofono_info("[%s] invalid mmclient_data_cb. gprs-context data is NULL ",  __func__);
-        return;
+    g_rec_mutex_lock(&lock);
+    DBG("gprs-context locked");
+
+    gc = g_hash_table_lookup(hash_gcd, data);
+    if (gc == NULL) {
+        DBG("Can not find the gcd: %p", data);
+        goto finish;
     }
+
+    pri_ctx = (struct pri_context *)data->cb_data;
 
     DBG("[%s] cid %u %s data_handler: %p", data->modemPath, data->active_context, __func__, data->data_handle);
 
@@ -769,6 +788,8 @@ void qti_mmclient_data_cb_func_t(mmclient_data_hndl_t *data_hndl , void *user_da
         snprintf(retry_data->name, sizeof(retry_data->name),
                 "[%s] cid %u trying to get disconnect reason", data->modemPath, data->active_context);
 
+        data->retry_data_list = qti_retry_data_list_append(data->modemPath,
+                            data->retry_data_list, retry_data);
         qti_retry_method_invoke(retry_data);
 
         if (data->state == STATE_DISABLING) {
@@ -797,18 +818,18 @@ void qti_mmclient_data_cb_func_t(mmclient_data_hndl_t *data_hndl , void *user_da
         break;
 
     case MMCLIENT_DATA_EVT_NET_NEWADDR:       // A new address was added on an existing call
-    	ofono_info("[%s] cid %u New address added", data->modemPath, data->active_context);
+        ofono_info("[%s] cid %u New address added", data->modemPath, data->active_context);
         goto get_call_info;
 
     case MMCLIENT_DATA_EVT_NET_RECONFIGURED:  // Existing call address was reconfigured
-    	ofono_info("[%s] cid %u address reconfigured", data->modemPath, data->active_context);
+        ofono_info("[%s] cid %u address reconfigured", data->modemPath, data->active_context);
         goto get_call_info;
 
     case MMCLIENT_DATA_EVT_NET_IS_CONN:       // call connected
-    	ofono_info("[%s] cid %u Call connected", data->modemPath, data->active_context);
+        ofono_info("[%s] cid %u Call connected", data->modemPath, data->active_context);
         goto get_call_info;
     }
-    return;
+    goto finish;
 
 get_call_info:
 
@@ -824,7 +845,13 @@ get_call_info:
     snprintf(retry_data->name, sizeof(retry_data->name),
             "[%s] cid %u trying to get data call info", data->modemPath, data->active_context);
 
+    data->retry_data_list = qti_retry_data_list_append(data->modemPath,
+                        data->retry_data_list, retry_data);
     qti_retry_method_invoke(retry_data);
+
+finish:
+    g_rec_mutex_unlock(&lock);
+    DBG("gprs-context unlocked");
 }
 
 
@@ -835,7 +862,7 @@ static gboolean qti_get_data_handler(gpointer user_data)
     struct ofono_gprs_context *gc = activate_data->gc;
     struct gprs_context_data *gcd = ofono_gprs_context_get_data(gc);
 
-    gcd->data_handle = mmclient_data_get_srvc_hndl(gcd->nad_handle, qti_mmclient_data_cb_func_t, gc);
+    gcd->data_handle = mmclient_data_get_srvc_hndl(gcd->nad_handle, qti_mmclient_data_cb_func_t, gcd);
 
     if (gcd->data_handle != NULL) {
         DBG("[%s] cid %u get data handle OK. data_handler: %s ",
@@ -869,7 +896,8 @@ gboolean qti_get_data_handler_cb(int result, gpointer user_data)
         gcd->active_context = -1;
         CALLBACK_WITH_FAILURE(cb, retry_data->user_data);
     }
-    g_free(retry_data);
+    retry_data->retry_src_id = 0;
+    gcd->retry_data_list = qti_retry_data_list_remove(gcd->modemPath, gcd->retry_data_list, retry_data);
 }
 
 #define MAX_DATA_HANDLE_RETRIES 20
@@ -900,6 +928,8 @@ static gboolean qti_get_data_handler_delay(gpointer activate_data)
     snprintf(data_handle_retry_data->name, sizeof(data_handle_retry_data->name),
             "[%s] cid %u trying to get data handler", data->modemPath, data->active_context);
 
+    data->retry_data_list = qti_retry_data_list_append(data->modemPath,
+                        data->retry_data_list, data_handle_retry_data);
     qti_retry_method_invoke(data_handle_retry_data);
 
     return FALSE;
@@ -911,7 +941,6 @@ static int qti_gprs_context_probe(struct ofono_gprs_context *gc,
 {
     struct gprs_context_data *gcd = g_new0(struct gprs_context_data, 1);
     struct qti_data *qti_data = data;
-    int data_handle_retries;
 
     if (gcd == NULL) {
         DBG(" gcd NULL Pointer : %s",  __func__);
@@ -920,6 +949,13 @@ static int qti_gprs_context_probe(struct ofono_gprs_context *gc,
 
     snprintf(gcd->modemPath, sizeof(gcd->modemPath), "%s(vendor:%d)", ofono_modem_get_path(qti_data->modem), vendor);
     gcd->nad_handle = qti_data->nad_handle;
+
+    g_rec_mutex_lock(&lock);
+    DBG("gprs-context locked");
+    g_hash_table_insert(hash_gcd, gcd, gc);
+    DBG("Added gcd %p", gcd);
+    g_rec_mutex_unlock(&lock);
+    DBG("gprs-context unlocked");
 
     DBG("[%s] %s", gcd->modemPath, __func__);
     ofono_gprs_context_set_data(gc, gcd);
@@ -938,8 +974,23 @@ static int qti_gprs_context_probe(struct ofono_gprs_context *gc,
 static void qti_gprs_context_remove(struct ofono_gprs_context *gc)
 {
     struct gprs_context_data *data = ofono_gprs_context_get_data(gc);
+
+    g_rec_mutex_lock(&lock);
+    DBG("gprs-context locked");
+    g_hash_table_remove(hash_gcd, data);
+    DBG("removed gcd: %p", data);
+
+    set_context_disconnected(data);
     ofono_gprs_context_set_data(gc, NULL);
+
+    while (data->retry_data_list != NULL) {
+        struct qti_retry_data* retry_data = (struct qti_retry_data*)data->retry_data_list->data;
+        data->retry_data_list = qti_retry_data_list_remove(data->modemPath, data->retry_data_list,  retry_data);
+    }
+
     g_free(data);
+    g_rec_mutex_unlock(&lock);
+    DBG("gprs-context unlocked");
 }
 
 static struct ofono_gprs_context_driver driver =
@@ -954,9 +1005,11 @@ static struct ofono_gprs_context_driver driver =
 void qti_gprs_context_init(void)
 {
     ofono_gprs_context_driver_register(&driver);
+    hash_gcd = g_hash_table_new(g_direct_hash, g_direct_equal);
 }
 
 void qti_gprs_context_exit(void)
 {
+    g_hash_table_destroy(hash_gcd);
     ofono_gprs_context_driver_unregister(&driver);
 }

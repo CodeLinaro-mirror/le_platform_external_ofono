@@ -52,6 +52,8 @@ struct gprs_data {
     struct ofono_netreg *netreg;
     unsigned int watch_id;
     const char *modemPath;
+
+    guint gprs_register_src_id;
 };
 
 
@@ -136,6 +138,7 @@ static gboolean qti_gprs_register(gpointer user_data)
 
     ofono_gprs_register(gprs);
 
+    data->gprs_register_src_id = 0;
     return FALSE;
 }
 
@@ -159,7 +162,9 @@ static int qti_gprs_probe(struct ofono_gprs *gprs,
 
     ofono_gprs_set_data(gprs, data);
     query_max_cids(gprs);
-    g_idle_add(qti_gprs_register, gprs);
+    data->gprs_register_src_id = g_idle_add(qti_gprs_register, gprs);
+    DBG("[%s] %s gprs_register_src_id: %d", data->modemPath, __func__,
+                data->gprs_register_src_id);
 
     return 0;
 }
@@ -170,6 +175,13 @@ static void qti_gprs_remove(struct ofono_gprs *gprs)
     DBG("[%s] %s", data->modemPath, __func__);
 
     qti_nw_reg_status_remove_watch(data->netreg, &(data->watch_id));
+
+    DBG("[%s] gprs_register_src_id %d", data->modemPath,
+            data->gprs_register_src_id);
+    if (data->gprs_register_src_id > 0) {
+        g_source_remove(data->gprs_register_src_id);
+    }
+
     ofono_gprs_set_data(gprs, NULL);
     g_free(data);
 }

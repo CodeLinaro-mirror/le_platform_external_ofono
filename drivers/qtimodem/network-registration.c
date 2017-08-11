@@ -72,8 +72,17 @@ struct netreg_data {
     struct netreg_info netreg_info;
     const char *modemPath;
 
+    guint netreg_register_src_id;
+    guint nw_status_update_src_id;
+    guint nw_signal_strength_update_src_id;
+
     int nw_reg_get_properties_retries;
+
+    GSList* retry_data_list;
 };
+
+static GRecMutex lock;
+static GHashTable* hash_netreg;
 
 static void init_netreg_info(struct netreg_info* data)
 {
@@ -315,6 +324,8 @@ static gboolean qti_get_nw_status_updates(gpointer user_data)
 
     DBG("[%s] %s %p", data->modemPath, __func__, user_data);
     qti_registration_status(netreg, qti_nw_status_notify, netreg);
+
+    data->nw_status_update_src_id = 0;
     return FALSE;
 }
 
@@ -325,6 +336,8 @@ static gboolean qti_get_signal_strength_updates(gpointer user_data)
 
     DBG("[%s] %s %p", data->modemPath, __func__, user_data);
     qti_signal_strength(netreg, qti_signal_strength_notify, netreg);
+
+    data->nw_signal_strength_update_src_id = 0;
     return FALSE;
 }
 
@@ -341,28 +354,38 @@ static void qti_mmclient_nw_reg_ind_cb_fn_t(mmclient_nw_reg_properties_t *nw_reg
         ofono_error("[%s] invalid nw_reg_properties callback. user_data is NULL ",  __func__);
         return;
     }
-    netreg = user_data;
-    data = ofono_netreg_get_data(netreg);
 
-    if (data == NULL) {
-        ofono_info("[%s] invalid nw_reg_properties callback. network-registration data is NULL ",  __func__);
-        return;
+    data = user_data;
+
+    g_rec_mutex_lock(&lock);
+    DBG("netreg locked");
+
+    netreg = g_hash_table_lookup(hash_netreg, data);
+    if (netreg == NULL) {
+        DBG("Can not find the netreg: %p", data);
+        goto finish;
     }
 
     DBG("[%s] %s %p", data->modemPath, __func__, user_data);
 
     if (nw_reg_properties->validity_mask & MMCLIENT_NW_REG_STATUS_MASK) {
-        DBG("[%s] %s network status changed", data->modemPath, __func__);
-        g_idle_add(qti_get_nw_status_updates, netreg);
+        data->nw_status_update_src_id = g_idle_add(qti_get_nw_status_updates, netreg);
+        DBG("[%s] %s network status changed. nw_status_update_src_id: %d",
+                data->modemPath, __func__, data->nw_status_update_src_id);
 
     }
     else if (nw_reg_properties->validity_mask & MMCLIENT_NW_REG_SIGNAL_STRENGTH_MASK) {
 
-        DBG("[%s] %s signal strength changed", data->modemPath, __func__);
-        g_idle_add(qti_get_signal_strength_updates, netreg);
+        data->nw_signal_strength_update_src_id = g_idle_add(qti_get_signal_strength_updates, netreg);
+        DBG("[%s] %s signal strength change. nw_signal_strength_update_src_id: %d",
+                data->modemPath, __func__, data->nw_signal_strength_update_src_id);
     }
     else {
     }
+
+finish:
+    g_rec_mutex_unlock(&lock);
+    DBG("netreg unlocked");
 }
 
 static void qti_mmclient_nw_reg_scan_cb_fn_t( mmclient_nw_reg_scanned_operators_t *scanned_operators, void* userdata)
@@ -370,16 +393,25 @@ static void qti_mmclient_nw_reg_scan_cb_fn_t( mmclient_nw_reg_scanned_operators_
     int i;
     struct cb_data *cbd = userdata;
     ofono_netreg_operator_list_cb_t cb = cbd->cb;
-    struct ofono_netreg *netreg = cbd->data;
-    struct netreg_data *data = ofono_netreg_get_data(netreg);
+    struct ofono_netreg *netreg = NULL;
+    struct netreg_data *data = cbd->data;
     struct ofono_network_operator *list = NULL;
     int num_operators = scanned_operators->num_operators;
+
+    g_rec_mutex_lock(&lock);
+    DBG("gprs-context locked");
+
+    netreg = g_hash_table_lookup(hash_netreg, data);
+    if (netreg == NULL) {
+        DBG("Can not find the netreg: %p", data);
+        goto finish;
+    }
 
     list = g_try_new0(struct ofono_network_operator, num_operators);
     if (!list) {
         DBG("[%s] %s", data->modemPath, __func__);
         CALLBACK_WITH_FAILURE(cb, 0, NULL, netreg);
-        return;
+        goto finish;
     }
 
     for ( i = 0; i < num_operators; i++) {
@@ -393,6 +425,10 @@ static void qti_mmclient_nw_reg_scan_cb_fn_t( mmclient_nw_reg_scanned_operators_
     }
     CALLBACK_WITH_SUCCESS(cb, num_operators, list, netreg);
     g_free(list);
+
+finish:
+    g_rec_mutex_unlock(&lock);
+    DBG("netreg unlocked");
 }
 
 static gboolean qti_get_registration_status_cb(int result, gpointer user_data)
@@ -414,7 +450,8 @@ static gboolean qti_get_registration_status_cb(int result, gpointer user_data)
         CALLBACK_WITH_FAILURE(cb, -1, -1, -1, -1, retry_data->user_data);
     }
 
-    g_free(retry_data);
+    retry_data->retry_src_id = 0;
+    data->retry_data_list = qti_retry_data_list_remove(data->modemPath, data->retry_data_list, retry_data);
 }
 
 static gboolean qti_get_registration_status(gpointer user_data)
@@ -464,6 +501,8 @@ static void qti_registration_status(struct ofono_netreg *netreg,
     snprintf(reg_status_retry_data->name, sizeof(reg_status_retry_data->name),
             "[%s] trying to get registration status", data->modemPath);
 
+    data->retry_data_list = qti_retry_data_list_append(data->modemPath,
+                        data->retry_data_list, reg_status_retry_data);
     qti_retry_method_invoke(reg_status_retry_data);
 }
 
@@ -494,7 +533,9 @@ static gboolean qti_get_current_operator_cb(int result, gpointer user_data)
     }
 
     g_free(operator);
-    g_free(retry_data);
+
+    retry_data->retry_src_id = 0;
+    data->retry_data_list = qti_retry_data_list_remove(data->modemPath, data->retry_data_list, retry_data);
 }
 
 static gboolean qti_get_current_operator(gpointer user_data)
@@ -546,6 +587,8 @@ static void qti_current_operator(struct ofono_netreg *netreg, ofono_netreg_opera
     snprintf(operator_retry_data->name, sizeof(operator_retry_data->name),
             "[%s] trying to get current operator", data->modemPath);
 
+    data->retry_data_list = qti_retry_data_list_append(data->modemPath,
+                        data->retry_data_list, operator_retry_data);
     qti_retry_method_invoke(operator_retry_data);
 }
 
@@ -554,7 +597,7 @@ static void qti_list_operators(struct ofono_netreg *netreg,
             ofono_netreg_operator_list_cb_t cb, void *user_data)
 {
     struct netreg_data *data = ofono_netreg_get_data(netreg);
-    struct cb_data *cbd = cb_data_new(cb, user_data);
+    struct cb_data *cbd = cb_data_new(cb, data);
     mmclient_status_t status;
 
     DBG("[%s] %s", data->modemPath, __func__);
@@ -629,7 +672,8 @@ static gboolean qti_get_signal_strength_cb(int result, gpointer user_data)
         CALLBACK_WITH_FAILURE(cb, -1, retry_data->user_data);
     }
 
-    g_free(retry_data);
+    retry_data->retry_src_id = 0;
+    data->retry_data_list = qti_retry_data_list_remove(data->modemPath, data->retry_data_list, retry_data);
 }
 
 static gboolean qti_get_signal_strength(gpointer user_data)
@@ -678,6 +722,8 @@ static void qti_signal_strength(struct ofono_netreg *netreg,
     snprintf(signal_retry_data->name, sizeof(signal_retry_data->name),
             "[%s] trying to get signal strength", data->modemPath);
 
+    data->retry_data_list = qti_retry_data_list_append(data->modemPath,
+                        data->retry_data_list, signal_retry_data);
     qti_retry_method_invoke(signal_retry_data);
 }
 
@@ -689,6 +735,7 @@ static gboolean qti_ofono_netreg_register(gpointer user)
     DBG("[%s] %s", data->modemPath, __func__);
     ofono_netreg_register(netreg);
 
+    data->netreg_register_src_id = 0;
     return FALSE;
 }
 static int qti_netreg_probe(struct ofono_netreg *netreg,
@@ -703,8 +750,18 @@ static int qti_netreg_probe(struct ofono_netreg *netreg,
 
     data->nw_reg_status_watches = __ofono_watchlist_new(g_free);
     data->modemPath = ofono_modem_get_path(qti_data->modem);
+    data->nw_status_update_src_id = 0;
+    data->nw_signal_strength_update_src_id = 0;
+
     ofono_netreg_set_data(netreg, data);
     DBG("[%s] %s", data->modemPath, __func__);
+
+    g_rec_mutex_lock(&lock);
+    DBG("netreg locked");
+    g_hash_table_insert(hash_netreg, data, netreg);
+    DBG("Added netreg %p", netreg);
+    g_rec_mutex_unlock(&lock);
+    DBG("netreg unlocked");
 
     qti_data->netreg = netreg;
 
@@ -727,14 +784,15 @@ static int qti_netreg_probe(struct ofono_netreg *netreg,
                 | MMCLIENT_NW_REG_SIGNAL_STRENGTH_MASK;
 
     status = mmclient_nw_reg_properties_register_ind(data->reg_handle,
-            qti_mmclient_nw_reg_ind_cb_fn_t, valid_mask, netreg);
+            qti_mmclient_nw_reg_ind_cb_fn_t, valid_mask, data);
 
     if (status == MMCLIENT_FAILURE) {
         ofono_error("[%s] %s: failed to  register properties ind", data->modemPath, __func__);
         return -1;
     }
 
-    g_idle_add(qti_ofono_netreg_register, netreg);
+    data->netreg_register_src_id = g_idle_add(qti_ofono_netreg_register, netreg);
+    DBG("[%s] %s netreg_register_src_id: %d", data->modemPath, __func__, data->netreg_register_src_id);
     return 0;
 }
 
@@ -743,12 +801,45 @@ static void qti_netreg_remove(struct ofono_netreg *netreg)
     struct netreg_data *data = ofono_netreg_get_data(netreg);
     mmclient_status_t status;
     DBG("[%s] %s", data->modemPath, __func__);
+
+    g_rec_mutex_lock(&lock);
+    DBG("netreg locked");
+    g_hash_table_remove(hash_netreg, data);
+    DBG("removed netreg: %p", data);
+
     ofono_netreg_set_data(netreg, NULL);
+    DBG("[%s] %s: release  reg handler %p",
+            data->modemPath, __func__, data->reg_handle);
     status = mmclient_nw_reg_release_srvc_hndl(data->reg_handle);
     if (status == MMCLIENT_FAILURE)
         ofono_error("[%s] %s: Failed to release  reg handler", data->modemPath, __func__);
     __ofono_watchlist_free(data->nw_reg_status_watches);
+
+    if (data->netreg_register_src_id > 0) {
+        DBG("[%s] %s: netreg_register_src_id %d",
+                data->modemPath, __func__, data->netreg_register_src_id);
+        g_source_remove(data->netreg_register_src_id);
+    }
+
+    if (data->nw_status_update_src_id > 0) {
+        DBG("[%s] %s: nw_status_update_src_id %d",
+                data->modemPath, __func__, data->nw_status_update_src_id);
+        g_source_remove(data->nw_status_update_src_id);
+    }
+    if (data->nw_signal_strength_update_src_id > 0) {
+        DBG("[%s] %s: nw_signal_strength_update_src_id %d",
+                data->modemPath, __func__, data->nw_signal_strength_update_src_id);
+        g_source_remove(data->nw_signal_strength_update_src_id);
+    }
+
+    while (data->retry_data_list != NULL) {
+        struct qti_retry_data* retry_data = (struct qti_retry_data*)data->retry_data_list->data;
+        data->retry_data_list = qti_retry_data_list_remove(data->modemPath, data->retry_data_list,  retry_data);
+    }
+
     g_free(data);
+    g_rec_mutex_unlock(&lock);
+    DBG("netreg unlocked");
 }
 
 static struct ofono_netreg_driver driver = {
@@ -766,9 +857,11 @@ static struct ofono_netreg_driver driver = {
 void qti_netreg_init(void)
 {
     ofono_netreg_driver_register(&driver);
+    hash_netreg = g_hash_table_new(g_direct_hash, g_direct_equal);
 }
 
 void qti_netreg_exit(void)
 {
+    g_hash_table_destroy(hash_netreg);
     ofono_netreg_driver_unregister(&driver);
 }

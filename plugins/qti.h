@@ -60,6 +60,9 @@ struct qti_data
     int nad_status_retries;
     mmclient_nad_cb_info_t cb_info;
     ofono_bool_t ofono_online;
+
+    guint nad_status_src_id;
+    guint nad_handle_status_src_id;
 };
 
 #define QTI_SUCCESS 0
@@ -79,8 +82,14 @@ struct qti_retry_data {
 
     void* user_cb;
     void* user_data;
+
+    guint retry_src_id;
 };
 
+extern GSList *qti_retry_data_list_append(const char* modem_path,
+        GSList *retry_data_list, struct qti_retry_data* retry_data);
+extern GSList *qti_retry_data_list_remove(const char* modem_path,
+        GSList *retry_data_list, struct qti_retry_data* retry_data);
 extern gboolean qti_retry_method(gpointer data);
 extern gboolean qti_retry_method_invoke(struct qti_retry_data* retry_data);
 

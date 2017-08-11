@@ -48,6 +48,7 @@ struct radio_settings_data {
     mmclient_nad_hndl_t nad_handle;
     mmclient_nw_reg_hndl_t reg_handle;
     const char *modemPath;
+    guint settings_src_id;
 };
 
 static const struct qti_band_gsm_table {
@@ -282,6 +283,7 @@ static gboolean qti_radio_settings_register(gpointer user)
     DBG("[%s] %s", rsd->modemPath, __func__);
     ofono_radio_settings_register(rs);
 
+    rsd->settings_src_id = 0;
     return FALSE;
 }
 
@@ -310,8 +312,8 @@ static int qti_radio_settings_probe(struct ofono_radio_settings *rs,
         DBG("[%s] %s reg_handle: %p", data->modemPath, __func__, data->reg_handle);
     }
     DBG("[%s] %s reg_handle: %p", data->modemPath, __func__, data->reg_handle);
-    g_idle_add(qti_radio_settings_register, rs);
-    DBG("[%s] %s", data->modemPath, __func__);
+    data->settings_src_id = g_idle_add(qti_radio_settings_register, rs);
+    DBG("[%s] %s settings_src_id: %d", data->modemPath, __func__, data->settings_src_id);
 
     return 0;
 }
@@ -322,6 +324,11 @@ static void qti_radio_settings_remove(struct ofono_radio_settings *rs)
 
     DBG("[%s] %s", data->modemPath, __func__);
     ofono_radio_settings_set_data(rs, NULL);
+
+    DBG("[%s] settings_src_id %d", data->modemPath, data->settings_src_id);
+    if (data->settings_src_id > 0) {
+        g_source_remove(data->settings_src_id);
+    }
 
     g_free(data);
 }
