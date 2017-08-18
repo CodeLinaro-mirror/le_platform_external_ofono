@@ -832,9 +832,7 @@ static int qti_modem_init(void)
 {
     int retval;
 
-    ofono_info("qti modem 1.02");
-
-    ofono_info("qti modem 1.01");
+    ofono_info("qti modem 1.03");
 
     // register the driver
     retval = ofono_modem_driver_register(&qti_driver);
