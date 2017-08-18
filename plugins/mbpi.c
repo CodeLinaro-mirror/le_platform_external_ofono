@@ -782,14 +782,12 @@ char *mbpi_lookup_provider_name(const char *mcc, const char *mnc, GError **error
 {
         struct qti_provider_data provider_data;
         memset(&provider_data, 0, sizeof(provider_data));
-        ofono_info("[%s]  mcc = %s mnc = %s\n",  __func__, mcc, mnc);
         provider_data.match_mcc = mcc;
         provider_data.match_mnc = mnc;
         if (mbpi_parse(&toplevel_qti_provider_parser, &provider_data, error) == FALSE) {
 		g_free(provider_data.provider_name);
 		provider_data.provider_name = NULL;
         }
-        ofono_info("[%s]  provider_name = %s\n",  __func__,provider_data.provider_name);
         return provider_data.provider_name;
 }
 
