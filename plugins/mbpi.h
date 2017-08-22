@@ -27,3 +27,4 @@ GSList *mbpi_lookup_apn(const char *mcc, const char *mnc,
 			gboolean allow_duplicates, GError **error);
 
 char *mbpi_lookup_cdma_provider_name(const char *sid, GError **error);
+char *mbpi_lookup_provider_name(const char *mcc, const char *mnc, GError **error);
