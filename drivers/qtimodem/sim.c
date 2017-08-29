@@ -178,7 +178,8 @@ static void qti_store_sim_properties(mmclient_sim_properties_t *sim_properties, 
         sd->sim_info.validity_mask |= MMCLIENT_SERVICE_PROVIDER_NAME_MASK;
     }
 
-    if ((sim_properties->mcc != NULL) && (sim_properties->mnc != NULL) && (sim_properties->spn == NULL)) {
+    if ((sim_properties->spn[0] == '\0') &&
+    		(sim_properties->mcc[0] != '\0') && (sim_properties->mnc[0] != '\0')) {
         provider_name = mbpi_lookup_provider_name(sim_properties->mcc, sim_properties->mnc,&error);
         if (provider_name == NULL) {
             if (error != NULL) {
@@ -187,9 +188,9 @@ static void qti_store_sim_properties(mmclient_sim_properties_t *sim_properties, 
             } else
                 ofono_error("Provider Name Not found\n");
         } else {
-            DBG("[%s] provider_name %s", sd->modemPath, provider_name);
             snprintf(sd->sim_info.spn, sizeof(sd->sim_info.spn), " %s", provider_name);
             sd->sim_info.validity_mask |= MMCLIENT_SERVICE_PROVIDER_NAME_MASK;
+            DBG("[%s] provider_name %s. spn %s", sd->modemPath, provider_name, sd->sim_info.spn);
             g_free(provider_name);
         }
     }
@@ -392,7 +393,7 @@ static gboolean qti_read_sim_attributes_cb(int result, gpointer user_data)
     ofono_sim_file_info_cb_t cb = retry_data->user_cb;
 
     unsigned int  file_len = -1;
-    unsigned int  file_id = -1;
+    unsigned int  file_id = property_data->sim_file_attributes.file_id;
     unsigned int  rec_len = -1;
     unsigned int  rec_count = -1;
 
@@ -405,7 +406,6 @@ static gboolean qti_read_sim_attributes_cb(int result, gpointer user_data)
             file_type = property_data->sim_file_attributes.file_type;
             file_len  = property_data->sim_file_attributes.file_size;
             rec_len   = property_data->sim_file_attributes.rec_size;
-            file_id   = property_data->sim_file_attributes.file_id;
             rec_count = property_data->sim_file_attributes.rec_count;
     }
 
@@ -444,10 +444,28 @@ static gboolean qti_read_sim_attributes(gpointer user_data)
     struct sim_data *sim_data = ofono_sim_get_data(sim);
     mmclient_status_t status;
 
-    status = mmclient_sim_get_file_attributes(sim_data->sim_handle, &(prop_data->sim_file_info),&(prop_data->sim_file_attributes));
-    if (status == MMCLIENT_FAILURE) {
-        ofono_error("[%s] %s: failed to read %04x data", sim_data->modemPath, __func__, prop_data->sim_file_info.file_id);
-        return FALSE;
+    if (prop_data->sim_file_info.file_id == SIM_EFSPN_FILEID) {
+        DBG("[%s] %s read SPN field", sim_data->modemPath, __func__);
+    	prop_data->mask = MMCLIENT_SERVICE_PROVIDER_NAME_MASK;
+    	if (qti_read_sim_property(user_data) == TRUE) {
+    		prop_data->sim_file_attributes.file_attributes_valid = TRUE;
+    		prop_data->sim_file_attributes.file_type = MMCLIENT_SIM_FILE_TYPE_TRANSPARENT;
+    		prop_data->sim_file_attributes.file_size = strlen(sim_data->sim_info.spn);
+            prop_data->sim_file_attributes.rec_size = 0;
+            prop_data->sim_file_attributes.rec_count = 0;
+            DBG("[%s] %s read SPN field length %d", sim_data->modemPath, __func__, prop_data->sim_file_attributes.file_size);
+    	}
+    	else {
+			ofono_error("[%s] %s: failed to read property data %04x data", sim_data->modemPath, __func__, prop_data->sim_file_info.file_id);
+			return FALSE;
+    	}
+    }
+    else {
+		status = mmclient_sim_get_file_attributes(sim_data->sim_handle, &(prop_data->sim_file_info),&(prop_data->sim_file_attributes));
+		if (status == MMCLIENT_FAILURE) {
+			ofono_error("[%s] %s: failed to read %04x data", sim_data->modemPath, __func__, prop_data->sim_file_info.file_id);
+			return FALSE;
+		}
     }
 
     DBG("[%s] %s called success: file id: %04x ", sim_data->modemPath, __func__, prop_data->sim_file_info.file_id);
@@ -465,6 +483,8 @@ static void qti_read_file_info(struct ofono_sim *sim, int fileid,
     struct qti_retry_data* sim_property_retry_data;
     struct sim_property_data* property_data = NULL;
 
+    DBG("[%s] %s: file_id: %04X",data->modemPath, __func__, fileid);
+
     sim_property_retry_data = g_try_new0(struct qti_retry_data, 1);
 
     sim_property_retry_data->retries = &(data->sim_get_properties_retries);
@@ -478,8 +498,8 @@ static void qti_read_file_info(struct ofono_sim *sim, int fileid,
     property_data->sim_file_info.file_id = fileid;
     create_fileid_data(sim, fileid, property_data->sim_file_info.path, &(property_data->sim_file_info.path_len));
 
-    DBG("[%s] %s: file_id: %04x  path:%s  path_len:%d",data->modemPath, __func__, fileid,
-                                             property_data->sim_file_info.path, property_data->sim_file_info.path_len);
+    DBG("[%s] %s: file_id: %04X",data->modemPath, __func__, fileid);
+
     sim_property_retry_data->data = property_data;
 
     sim_property_retry_data->user_cb = cb;
@@ -544,11 +564,22 @@ static gboolean qti_read_transparent(gpointer user_data)
     mmclient_status_t status;
 
     DBG("[%s] %s:start: %d  length:%d", sim_data->modemPath, __func__, prop_data->sim_file_start,prop_data->sim_file_length);
-    status = mmclient_sim_read_transparent(sim_data->sim_handle, &(prop_data->sim_file_info),prop_data->sim_file_start,
-                                           prop_data->sim_file_length, &(prop_data->sim_transparent_content));
-    if (status == MMCLIENT_FAILURE) {
-        ofono_error("[%s] %s: failed to read %04x data", sim_data->modemPath, __func__, prop_data->sim_file_info.file_id);
-        return FALSE;
+    if (prop_data->sim_file_info.file_id == SIM_EFSPN_FILEID) {
+
+        prop_data->sim_transparent_content.content_valid = 1;
+        prop_data->sim_transparent_content.content_len = strlen(sim_data->sim_info.spn);
+        snprintf(prop_data->sim_transparent_content.content,
+        		sizeof(prop_data->sim_transparent_content.content),
+				"%s", sim_data->sim_info.spn);
+        DBG("[%s] %s: SPN value %s", sim_data->modemPath, __func__, prop_data->sim_transparent_content.content);
+    }
+    else {
+		status = mmclient_sim_read_transparent(sim_data->sim_handle, &(prop_data->sim_file_info),prop_data->sim_file_start,
+											   prop_data->sim_file_length, &(prop_data->sim_transparent_content));
+		if (status == MMCLIENT_FAILURE) {
+			ofono_error("[%s] %s: failed to read %04x data", sim_data->modemPath, __func__, prop_data->sim_file_info.file_id);
+			return FALSE;
+		}
     }
     DBG("[%s] %s: FILE ID: %04x ", sim_data->modemPath, __func__, prop_data->sim_file_info.file_id);
     return TRUE;

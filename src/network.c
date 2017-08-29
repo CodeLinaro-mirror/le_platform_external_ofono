@@ -415,14 +415,31 @@ static char *get_operator_display_name(struct ofono_netreg *netreg)
 	return name;
 }
 
-static void netreg_emit_operator_display_name(struct ofono_netreg *netreg)
+static void netreg_emit_name(struct ofono_netreg *netreg, const char *name)
 {
-	const char *operator = get_operator_display_name(netreg);
+	const char *spn = ofono_sim_get_spn(netreg->sim);
+	const char *network_name = NULL;
+
+	if (spn == NULL || strlen(spn) == 0) {
+		network_name = name;
+		DBG("network name %s", network_name);
+	}
+	else {
+		network_name = spn;
+		DBG("network name %s", network_name);
+	}
 
 	ofono_dbus_signal_property_changed(ofono_dbus_get_connection(),
 					__ofono_atom_get_path(netreg->atom),
 					OFONO_NETWORK_REGISTRATION_INTERFACE,
-					"Name", DBUS_TYPE_STRING, &operator);
+					"Name", DBUS_TYPE_STRING, &network_name);
+}
+
+static void netreg_emit_operator_display_name(struct ofono_netreg *netreg)
+{
+	const char *operator = get_operator_display_name(netreg);
+
+	netreg_emit_name(netreg, operator);
 }
 
 static void set_network_operator_name(struct network_operator_data *opd,
@@ -457,9 +474,7 @@ static void set_network_operator_name(struct network_operator_data *opd,
 
 	path = network_operator_build_path(netreg, opd->mcc, opd->mnc);
 
-	ofono_dbus_signal_property_changed(conn, path,
-					OFONO_NETWORK_OPERATOR_INTERFACE,
-					"Name", DBUS_TYPE_STRING, &name);
+	netreg_emit_name(netreg, name);
 }
 
 static void set_network_operator_eons_info(struct network_operator_data *opd,
@@ -491,9 +506,7 @@ static void set_network_operator_eons_info(struct network_operator_data *opd,
 		newname = opd->name;
 
 	if (oldname != newname && strcmp(oldname, newname)) {
-		ofono_dbus_signal_property_changed(conn, path,
-					OFONO_NETWORK_OPERATOR_INTERFACE,
-					"Name", DBUS_TYPE_STRING, &newname);
+		netreg_emit_name(netreg, newname);
 
 		if (opd == netreg->current_operator)
 			netreg_emit_operator_display_name(netreg);
