@@ -293,6 +293,7 @@ static int qti_radio_settings_probe(struct ofono_radio_settings *rs,
 {
     struct radio_settings_data *data = g_new0(struct radio_settings_data, 1);
     struct qti_data *qti_data = user_data;
+    mmclient_status_t status;
     data->modemPath = ofono_modem_get_path(qti_data->modem);
     data->nad_handle = qti_data->nad_handle;
 
@@ -303,8 +304,8 @@ static int qti_radio_settings_probe(struct ofono_radio_settings *rs,
         data->reg_handle= qti_data->reg_handle;
         DBG("[%s] %s reg_handle: %p", data->modemPath, __func__, data->reg_handle);
     } else {
-        data->reg_handle = mmclient_nw_reg_get_srvc_hndl(data->nad_handle, rs);
-        if (data->reg_handle == NULL) {
+        data->reg_handle = mmclient_nw_reg_get_srvc_hndl(data->nad_handle, rs, &status);
+        if (data->reg_handle == NULL || status != MMCLIENT_SUCCESS) {
             ofono_error("[%s] %s: failed to get reg handle", data->modemPath, __func__);
             return -1;
         }

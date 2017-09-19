@@ -861,10 +861,11 @@ static gboolean qti_get_data_handler(gpointer user_data)
                = (struct gprs_activate_primary_data*)user_data;
     struct ofono_gprs_context *gc = activate_data->gc;
     struct gprs_context_data *gcd = ofono_gprs_context_get_data(gc);
+    mmclient_status_t status;
 
-    gcd->data_handle = mmclient_data_get_srvc_hndl(gcd->nad_handle, qti_mmclient_data_cb_func_t, gcd);
+    gcd->data_handle = mmclient_data_get_srvc_hndl(gcd->nad_handle, qti_mmclient_data_cb_func_t, gcd, &status);
 
-    if (gcd->data_handle != NULL) {
+    if (gcd->data_handle != NULL && status == MMCLIENT_SUCCESS) {
         DBG("[%s] cid %u get data handle OK. data_handler: %s ",
                 gcd->modemPath, gcd->active_context, gcd->data_handle);
         return TRUE;

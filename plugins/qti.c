@@ -87,6 +87,7 @@ static gboolean get_num_of_nads_in_progress = FALSE;
 #define MAX_WAP_CONTEXT_COUNT       0
 #define MAX_QTI_MMCLIENT_RETRIES    -1
 #define QTI_MMCLIENT_RETRY_TIME_S   10
+#define MAX_QTI_MODEMS              3
 
 static void qti_modem_exit(void);
 static void qti_modem_remove(struct ofono_modem *modem);
@@ -346,11 +347,12 @@ static int qti_get_nad_handle_status(struct ofono_modem *modem, mmclient_nad_ins
     DBG("[%s] %s", path, __func__);
 
     if (data->nad_handle == NULL) {
-        handle = mmclient_get_nad_handle(inst, cb_info);
-        if (handle == NULL) {
+        handle = mmclient_get_nad_handle(inst, cb_info, &status);
+        if (handle == NULL || status != MMCLIENT_SUCCESS) {
             ofono_error("[%s] %s: can not get nad handle for instance: %d ", path, __func__, inst);
             return -1;
-        } else {
+        }
+        else {
             DBG("[%s] get nad handle %s for instance: %d", path, handle, inst);
             data->nad_inst = inst;
             data->nad_handle = handle;
@@ -715,16 +717,41 @@ static gboolean qti_get_num_nad_instances(gpointer user_data)
 static gboolean qti_mmclient_get_num_nad_instances_cb(int result, gpointer user_data)
 {
     struct qti_retry_data* retry_data = user_data;
+    mmclient_status_t status;
+    mmclient_nad_hndl_t handle;
+    mmclient_nad_cb_info_t cb_info;
     uint32_t num_of_modems = *((uint32_t *)(retry_data->data));
     uint32_t nad;
+    uint8_t cnt = 0;
 
+    memset(&cb_info, 0, sizeof(cb_info));
+    cb_info.cb = NULL;
     if (result == QTI_SUCCESS) {
         // success. need to create modems
         ofono_info("%s: num_nads=%d", __func__, (num_of_modems));
 
         // create modem
-        for (nad = 0; nad < num_of_modems; nad ++) {
+        for (nad = 0; nad < MAX_QTI_MODEMS; nad ++) {
+            /* cb_info can't be null but cb_info.cb can be null */
+            handle = mmclient_get_nad_handle(nad, &cb_info, &status);
+            /* we don't care about the handle is NULL or not, just need to check if that nad is available or not */
+            if(status != MMCLIENT_NAD_UNAVAILABLE) {
+                cnt ++;
+            } else {
+                ofono_info("%s: nads=%d is unavailable, skip to next nad", __func__, nad);
+                continue;
+            }
+            if(handle != NULL) {
+                ofono_info("%s: nads=%d release nad handle %d", __func__, nad);
+                if(mmclient_release_nad_handle(handle) != MMCLIENT_SUCCESS) {
+                    ofono_error("%s: mmclient_release_nad_handle nads=%d fails", __func__, nad);
+                    continue;
+                }
+            }
             create_modem(QTIMODEM_TYPE, nad);
+            if(cnt == num_of_modems) {
+                break;
+            }
         }
     }
     else {
@@ -832,7 +859,7 @@ static int qti_modem_init(void)
 {
     int retval;
 
-    ofono_info("qti modem 1.03");
+    ofono_info("qti modem 1.04");
 
     // register the driver
     retval = ofono_modem_driver_register(&qti_driver);

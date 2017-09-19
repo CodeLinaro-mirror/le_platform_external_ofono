@@ -1221,10 +1221,11 @@ static gboolean qti_get_sim_handler(gpointer user_data)
 {
     struct ofono_sim *sim = (struct ofono_sim *)user_data;
     struct sim_data *data = ofono_sim_get_data(sim);
+    mmclient_status_t status;
 
-    data->sim_handle = mmclient_sim_get_srvc_hndl(data->nad_handle, qti_mmclient_sim_cb_func_t, data);
+    data->sim_handle = mmclient_sim_get_srvc_hndl(data->nad_handle, qti_mmclient_sim_cb_func_t, data, &status);
 
-    if(data->sim_handle != NULL) {
+    if(data->sim_handle != NULL && status == MMCLIENT_SUCCESS) {
         DBG("[%s] qti_sim_probe: data_handl=%s sim_handle=%s", data->modemPath, data->nad_handle, data->sim_handle);
         return TRUE;
     }

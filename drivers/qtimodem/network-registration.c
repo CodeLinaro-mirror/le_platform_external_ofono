@@ -769,8 +769,8 @@ static int qti_netreg_probe(struct ofono_netreg *netreg,
         data->reg_handle = qti_data->reg_handle;
         DBG("[%s] %s reg_handle: %p netreg: %p", data->modemPath, __func__, data->reg_handle, netreg);
     } else {
-        data->reg_handle = mmclient_nw_reg_get_srvc_hndl(qti_data->nad_handle, NULL);
-        if (data->reg_handle == NULL) {
+        data->reg_handle = mmclient_nw_reg_get_srvc_hndl(qti_data->nad_handle, NULL, &status);
+        if (data->reg_handle == NULL || status != MMCLIENT_SUCCESS) {
             ofono_error("[%s] %s: failed to get reg handler", data->modemPath, __func__);
             return -1;
         }
