@@ -2042,6 +2042,28 @@ skip_efpl:
 	sim->language_prefs_update = FALSE;
 }
 
+static void sim_spn_set_simple(struct ofono_sim *sim, const void *data, int length)
+{
+    if (data != NULL) {
+        g_free(sim->spn);
+        sim->spn = sim_string_to_utf8(data, length);
+        DBG("sim: %p spn: %s", sim, sim->spn);
+    }
+
+}
+
+static void sim_spn_read_cb_simple(int ok, int length, int record,
+				const unsigned char *data,
+				int record_length, void *user_data)
+{
+    struct ofono_sim *sim = user_data;
+
+    if (ok) {
+        sim_spn_set_simple(sim, data + 1, length - 1);
+    }
+}
+
+
 static void sim_iccid_read_cb(int ok, int length, int record,
 				const unsigned char *data,
 				int record_length, void *userdata)
@@ -2063,6 +2085,10 @@ static void sim_iccid_read_cb(int ok, int length, int record,
 						"CardIdentifier",
 						DBUS_TYPE_STRING,
 						&sim->iccid);
+
+    ofono_sim_read(sim->early_context, SIM_EFSPN_FILEID,
+                OFONO_SIM_FILE_STRUCTURE_TRANSPARENT,
+                sim_spn_read_cb_simple, sim);
 }
 
 static void sim_iccid_changed(int id, void *userdata)

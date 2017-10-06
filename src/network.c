@@ -417,8 +417,16 @@ static char *get_operator_display_name(struct ofono_netreg *netreg)
 
 static void netreg_emit_name(struct ofono_netreg *netreg, const char *name)
 {
-	const char *spn = ofono_sim_get_spn(netreg->sim);
-	const char *network_name = NULL;
+    struct ofono_sim *sim = netreg->sim;
+    if (sim == NULL) {
+        struct ofono_modem *modem = __ofono_atom_get_modem(netreg->atom);
+        sim = __ofono_atom_find(OFONO_ATOM_TYPE_SIM, modem);
+    }
+
+    const char *spn = ofono_sim_get_spn(sim);
+    DBG("sim: %p spn: %s", sim, spn);
+
+    const char *network_name = NULL;
 
 	if (spn == NULL || strlen(spn) == 0) {
 		network_name = name;
