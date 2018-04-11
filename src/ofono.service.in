@@ -3,11 +3,13 @@ Description=Telephony service
 After=syslog.target
 
 [Service]
-Type=dbus
+Type=notify
 BusName=org.ofono
-Restart=on-failure
+Environment="OFONO_RIL_DEVICE=ril"
+Environment="OFONO_RIL_NUM_SIM_SLOTS=1"
 ExecStart=@prefix@/sbin/ofonod -n
 StandardError=null
+Restart=on-failure
 
 [Install]
 WantedBy=multi-user.target

@@ -57,6 +57,7 @@
 #include <ofono/types.h>
 
 #include <gril/gril.h>
+#include <systemd/sd-daemon.h>
 
 #include "ofono.h"
 
@@ -66,6 +67,11 @@
 
 #define	RADIO_GID 1001
 #define	RADIO_UID 1001
+
+#ifdef RIL_USE_ROOT_UID
+#define ROOT_UID 0
+#define ROOT_GID 0
+#endif
 
 #define MAX_SIM_STATUS_RETRIES 15
 
@@ -347,7 +353,11 @@ static int create_gril(struct ofono_modem *modem)
 	/* RIL expects user radio to connect to the socket */
 	rd->ril = g_ril_new_with_ucred(RILD_CMD_SOCKET[slot_id],
 						OFONO_RIL_VENDOR_AOSP,
+#ifndef RIL_USE_ROOT_UID
 						RADIO_UID, RADIO_GID);
+#else
+						ROOT_UID, ROOT_GID);
+#endif
 
 	/* NOTE: Since AT modems open a tty, and then call
 	 * g_at_chat_new(), they're able to return -EIO if
@@ -375,6 +385,7 @@ static int create_gril(struct ofono_modem *modem)
 	g_ril_register(rd->ril, RIL_UNSOL_RESPONSE_RADIO_STATE_CHANGED,
 			ril_radio_state_changed, modem);
 
+	sd_notify(0, "READY=1\n");
 	return 0;
 }
 
