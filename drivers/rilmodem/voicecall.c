@@ -414,10 +414,8 @@ static void rild_cb(struct ril_msg *message, gpointer user_data)
 						ril_poll_clcc, vc);
 
 	/* we cannot answer just yet since we don't know the call id */
-	vd->cb = cb;
-	vd->data = cbd->data;
-
-	return;
+        cb(&error, cbd->data);
+        return;
 
 out:
 	cb(&error, cbd->data);
