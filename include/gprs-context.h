@@ -26,9 +26,15 @@
 extern "C" {
 #endif
 
+#include <gdbus.h>
 #include <ofono/types.h>
+#include <stdint.h>
 
 struct ofono_gprs_context;
+
+#define MAX_CONTEXT_NAME_LENGTH 127
+#define MAX_MESSAGE_PROXY_LENGTH 255
+#define MAX_MESSAGE_CENTER_LENGTH 255
 
 #define OFONO_GPRS_MAX_APN_LENGTH 127
 #define OFONO_GPRS_MAX_USERNAME_LENGTH 63
@@ -53,6 +59,12 @@ enum ofono_gprs_auth_method {
 	OFONO_GPRS_AUTH_METHOD_PAP,
 };
 
+enum fail_action_category {
+	PERMANENT_FAIL,
+	RADIO_RESET,
+	RETRY
+};
+
 struct ofono_gprs_primary_context {
 	unsigned int cid;
 	char apn[OFONO_GPRS_MAX_APN_LENGTH + 1];
@@ -60,6 +72,26 @@ struct ofono_gprs_primary_context {
 	char password[OFONO_GPRS_MAX_PASSWORD_LENGTH + 1];
 	enum ofono_gprs_proto proto;
 	enum ofono_gprs_auth_method auth_method;
+};
+
+struct pri_context {
+	ofono_bool_t active;
+	enum ofono_gprs_context_type type;
+	char name[MAX_CONTEXT_NAME_LENGTH + 1];
+	char message_proxy[MAX_MESSAGE_PROXY_LENGTH + 1];
+	char message_center[MAX_MESSAGE_CENTER_LENGTH + 1];
+	unsigned int id;
+	char *path;
+	char *key;
+	char *proxy_host;
+	uint16_t proxy_port;
+	DBusMessage *pending;
+	struct ofono_gprs_primary_context context;
+	struct ofono_gprs_context *context_driver;
+	struct ofono_gprs *gprs;
+
+	unsigned int permanent;
+	unsigned int throttled_time;
 };
 
 typedef void (*ofono_gprs_context_cb_t)(const struct ofono_error *error,

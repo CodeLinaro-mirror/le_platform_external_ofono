@@ -118,26 +118,6 @@ struct ofono_gprs_context {
 	struct ofono_atom *atom;
 };
 
-struct pri_context {
-	ofono_bool_t active;
-	enum ofono_gprs_context_type type;
-	char name[MAX_CONTEXT_NAME_LENGTH + 1];
-	char message_proxy[MAX_MESSAGE_PROXY_LENGTH + 1];
-	char message_center[MAX_MESSAGE_CENTER_LENGTH + 1];
-	unsigned int id;
-	char *path;
-	char *key;
-	char *proxy_host;
-	uint16_t proxy_port;
-	DBusMessage *pending;
-	struct ofono_gprs_primary_context context;
-	struct ofono_gprs_context *context_driver;
-	struct ofono_gprs *gprs;
-
-	unsigned int permanent;
-	unsigned int throttled_time;
-};
-
 void ofono_gprs_set_permanent(struct pri_context *ctx,
 		unsigned int permanent, unsigned int throttled_time)
 {
@@ -897,7 +877,7 @@ static void pri_activate_callback(const struct ofono_error *error, void *data)
 	struct pri_context *ctx = data;
 	struct ofono_gprs_context *gc = ctx->context_driver;
 	DBusConnection *conn = ofono_dbus_get_connection();
-	dbus_bool_t value;
+	dbus_bool_t value = FALSE;
 
 	DBG("%p, permanent: %d, throttled_time: %d", ctx,
 					ctx->permanent, ctx->throttled_time);
@@ -912,8 +892,8 @@ static void pri_activate_callback(const struct ofono_error *error, void *data)
 		ofono_dbus_signal_property_changed(conn, ctx->path,
 					OFONO_CONNECTION_CONTEXT_INTERFACE,
 					"ThrottledTime", DBUS_TYPE_UINT32, &ctx->throttled_time);
-
-		__ofono_dbus_pending_reply(&ctx->pending,
+		if (ctx->pending)
+			__ofono_dbus_pending_reply(&ctx->pending,
 					__ofono_error_failed(ctx->pending));
 		context_settings_free(ctx->context_driver->settings);
 		release_context(ctx);
@@ -921,8 +901,10 @@ static void pri_activate_callback(const struct ofono_error *error, void *data)
 	}
 
 	ctx->active = TRUE;
-	__ofono_dbus_pending_reply(&ctx->pending,
-				dbus_message_new_method_return(ctx->pending));
+
+	if (ctx->pending)
+		__ofono_dbus_pending_reply(&ctx->pending,
+					   dbus_message_new_method_return(ctx->pending));
 
 	if (gc->settings->interface != NULL) {
 		pri_ifupdown(gc->settings->interface, TRUE);
@@ -1299,7 +1281,6 @@ static DBusMessage *pri_set_property(DBusConnection *conn,
 		return __ofono_error_invalid_args(msg);
 
 	dbus_message_iter_recurse(&iter, &var);
-
 	if (g_str_equal(property, "Active")) {
 		struct ofono_gprs_context *gc;
 
@@ -1327,6 +1308,7 @@ static DBusMessage *pri_set_property(DBusConnection *conn,
 			return __ofono_error_not_implemented(msg);
 
 		gc = ctx->context_driver;
+		gc->type = ctx->type;
 
 		ctx->pending = dbus_message_ref(msg);
 
@@ -2705,6 +2687,70 @@ void ofono_gprs_bearer_notify(struct ofono_gprs *gprs, int bearer)
 	ofono_dbus_signal_property_changed(conn, path,
 					OFONO_CONNECTION_MANAGER_INTERFACE,
 					"Bearer", DBUS_TYPE_STRING, &value);
+}
+
+gboolean ofono_gprs_context_reactivate(struct ofono_gprs_context *gc,
+                                       unsigned int cid)
+{
+    GSList *l;
+    struct pri_context *ctx;
+    gboolean found = FALSE;
+
+    if (gc->gprs == NULL)
+        return FALSE;
+
+    for (l = gc->gprs->contexts; l; l = l->next) {
+        ctx = l->data;
+
+        if (ctx->context.cid != cid)
+            continue;
+
+        if (ctx->active == TRUE) {
+            found = TRUE;
+            break;
+        }
+    }
+
+    if (FALSE == found) {
+        DBG("the deactivated data call id = %d is not found", cid);
+        return FALSE;
+    }
+
+    if (ctx->pending) {
+        DBG("A new data call setup of cid %u is ongoning", cid);
+        return FALSE;
+    }
+
+    // reactivate the desconnected data call
+    gc->driver->activate_primary(gc, &ctx->context, pri_activate_callback, ctx);
+
+    return TRUE;
+}
+
+void ofono_gprs_context_disconnected(struct ofono_gprs_context *gc,
+				     unsigned int cid)
+{
+	DBusConnection *conn = ofono_dbus_get_connection();
+	GSList *l;
+	struct pri_context *ctx;
+	dbus_bool_t value = FALSE;
+
+	if (gc->gprs == NULL)
+		return;
+
+	for (l = gc->gprs->contexts; l; l = l->next) {
+		ctx = l->data;
+
+		if (ctx->context.cid != cid)
+			continue;
+
+		if (ctx->active == FALSE)
+			break;
+
+		ofono_dbus_signal_property_changed(conn, ctx->path,
+						   OFONO_CONNECTION_CONTEXT_INTERFACE,
+						   "Active", DBUS_TYPE_BOOLEAN, &value);
+	}
 }
 
 void ofono_gprs_context_deactivated(struct ofono_gprs_context *gc,

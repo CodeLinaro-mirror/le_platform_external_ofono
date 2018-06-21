@@ -44,8 +44,13 @@
 
 #include "rilmodem.h"
 
+#define NUM_INTERNET_ACTIVATION_RETIES 10
+#define TIME_BETWEEN_ACT_RETRIES_S 4
 #define NUM_DEACTIVATION_RETRIES 4
 #define TIME_BETWEEN_DEACT_RETRIES_S 2
+// In response to DataCallFailure status of PDP_FAIL_REGULAR_DEACTIVATION,
+// whether to restart the radio is depend by configuration, set 0 by default
+#define RestartRadioConfig 0
 
 enum state {
 	STATE_IDLE,
@@ -63,11 +68,15 @@ struct gprs_context_data {
 	guint call_list_id;
 	char *apn;
 	int deact_retries;
+	int active_internet_retries;
 	guint retry_ev_id;
 	struct cb_data *retry_cbd;
 	guint reset_ev_id;
 };
 
+static gboolean ril_is_restart_radio(unsigned int status);
+static gboolean ril_is_permanent_failure(unsigned int status);
+static void ril_setup_data_call_cb(struct ril_msg *message, gpointer user_data);
 static void ril_gprs_context_deactivate_primary(struct ofono_gprs_context *gc,
 						unsigned int id,
 						ofono_gprs_context_cb_t cb,
@@ -91,6 +100,33 @@ static void disconnect_context(struct ofono_gprs_context *gc)
 	ril_gprs_context_deactivate_primary(gc, 0, NULL, NULL);
 }
 
+static gboolean ril_gprs_context_reactivate_cb(gpointer user_data)
+{
+	DBG("");
+	struct ofono_gprs_context *gc = user_data;
+	struct gprs_context_data *gcd = ofono_gprs_context_get_data(gc);
+
+	gcd->retry_ev_id = 0;
+	ofono_gprs_context_disconnected(gc, gcd->active_ctx_cid);
+
+	ofono_gprs_context_reactivate(gc, gcd->active_ctx_cid);
+	gcd->state = STATE_ENABLING;
+
+	return FALSE;
+}
+
+static void ril_gprs_context_reactivate_primary(struct ofono_gprs_context* gc)
+{
+	struct gprs_context_data *gcd = ofono_gprs_context_get_data(gc);
+	// reactivate the disconnected context
+	if (0 == gcd->retry_ev_id) {
+		gcd->retry_ev_id =
+			g_timeout_add_seconds(TIME_BETWEEN_ACT_RETRIES_S,
+					      ril_gprs_context_reactivate_cb, gc);
+		DBG("reactivate gprs context in %d seconds", TIME_BETWEEN_ACT_RETRIES_S);
+	}
+}
+
 static void ril_gprs_context_call_list_changed(struct ril_msg *message,
 						gpointer user_data)
 {
@@ -101,6 +137,7 @@ static void ril_gprs_context_call_list_changed(struct ril_msg *message,
 	int cid;
 	int active;
 	int i;
+	unsigned int status;
 
 	if (gcd->state == STATE_IDLE)
 		return;
@@ -112,7 +149,7 @@ static void ril_gprs_context_call_list_changed(struct ril_msg *message,
 	num_calls = parcel_r_int32(&rilp);
 
 	for (i = 0; i < num_calls; i++) {
-		parcel_r_int32(&rilp);			/* status */
+		status = parcel_r_int32(&rilp);			/* status */
 		parcel_r_int32(&rilp);			/* ignore */
 		cid = parcel_r_int32(&rilp);
 		active = parcel_r_int32(&rilp);
@@ -136,8 +173,17 @@ static void ril_gprs_context_call_list_changed(struct ril_msg *message,
 
 		DBG("call !active; notify disconnect: %d", cid);
 
-		ofono_gprs_context_deactivated(gc, gcd->active_ctx_cid);
-		set_context_disconnected(gcd);
+		// check if retry the data call connection
+		if (ril_is_permanent_failure(status) ||
+			ril_is_restart_radio(status) ||
+			gcd->active_internet_retries <= 0) {
+			DBG("GPRS Connection Lost!");
+			set_context_disconnected(gcd);
+			ofono_gprs_context_deactivated(gc, gcd->active_ctx_cid);
+		} else {
+			ril_gprs_context_reactivate_primary(gc);
+		}
+
 		return;
 	}
 }
@@ -349,6 +395,122 @@ static int gprs_context_set_address(struct ofono_gprs_context *gc,
 	return 0;
 }
 
+static gboolean ril_is_restart_radio(unsigned int status) {
+	if (RestartRadioConfig &&
+		PDP_FAIL_REGULAR_DEACTIVATION == status)
+		return TRUE;
+
+	return FALSE;
+}
+
+static gboolean ril_is_permanent_failure(unsigned int status) {
+	if (status == PDP_FAIL_OPERATOR_BARRED ||
+		status == PDP_FAIL_MISSING_UKNOWN_APN ||
+		status == PDP_FAIL_UNKNOWN_PDP_ADDRESS_TYPE ||
+		status == PDP_FAIL_USER_AUTHENTICATION ||
+		status == PDP_FAIL_ACTIVATION_REJECT_GGSN ||
+		status == PDP_FAIL_SERVICE_OPTION_NOT_SUPPORTED ||
+		status == PDP_FAIL_SERVICE_OPTION_NOT_SUBSCRIBED ||
+		status == PDP_FAIL_NSAPI_IN_USE ||
+		status == PDP_FAIL_ONLY_IPV4_ALLOWED ||
+		status == PDP_FAIL_ONLY_IPV6_ALLOWED ||
+		status == PDP_FAIL_PROTOCOL_ERRORS ||
+		status == PDP_FAIL_RADIO_POWER_OFF ||
+		status == PDP_FAIL_TETHERED_CALL_ACTIVE ||
+		status == PDP_FAIL_SIGNAL_LOST)
+		return TRUE;
+
+	return FALSE;
+}
+
+#define DATA_PROFILE_DEFAULT_STR "0"
+#define DATA_PROFILE_TETHERED_STR "1"
+#define DATA_PROFILE_IMS_STR "2"
+#define DATA_PROFILE_FOTA_STR "3"
+#define DATA_PROFILE_CBS_STR "4"
+#define DATA_PROFILE_OEM_BASE_STR "1000"
+#define DATA_PROFILE_MTK_MMS_STR "1001"
+
+static gboolean retry_activate(gpointer user_data) {
+	struct cb_data *cbd = user_data;
+	ofono_gprs_context_cb_t cb = cbd->cb;
+	struct ofono_gprs_context *gc = cbd->user;
+	struct pri_context *pctx = cbd->data;
+	struct ofono_modem *modem = ofono_gprs_context_get_modem(gc);
+	struct gprs_context_data *gcd = ofono_gprs_context_get_data(gc);
+	struct ofono_gprs_primary_context *ctx = &pctx->context;
+	char buf[256];
+	int num_param = 7;
+	int tech;
+	const char *profile;
+	int auth_type;
+	struct parcel rilp;
+
+	// reset the time out source
+	gcd->retry_ev_id = 0;
+
+	if (STATE_ENABLING != gcd->state) {
+		ofono_error("retry activate when not in STATE_ENABLING state");
+		if (cb)
+			CALLBACK_WITH_FAILURE(cb, cbd->data);
+		g_free(cbd);
+
+		return FALSE;
+	}
+
+	tech = ofono_modem_get_integer(modem, "RilDataRadioTechnology");
+	parcel_init(&rilp);
+	if (g_ril_vendor(gcd->ril) == OFONO_RIL_VENDOR_MTK)
+		num_param += 1;
+	parcel_w_int32(&rilp, num_param);
+	if (tech == RADIO_TECH_UNKNOWN) {
+		ofono_error("%s: radio tech for apn: %s UNKNOWN!", __func__,
+					gcd->apn);
+		tech = 1;
+	} else
+		tech = tech + 2;
+
+	sprintf(buf, "%d", tech);
+	parcel_w_string(&rilp, buf);
+	profile = DATA_PROFILE_DEFAULT_STR;
+	if (g_ril_vendor(gcd->ril) == OFONO_RIL_VENDOR_MTK &&
+		ofono_gprs_context_get_type(gc) ==
+			OFONO_GPRS_CONTEXT_TYPE_MMS)
+		profile = DATA_PROFILE_MTK_MMS_STR;
+	parcel_w_string(&rilp, profile);
+	parcel_w_string(&rilp, ctx->apn);
+	parcel_w_string(&rilp, ctx->username);
+	parcel_w_string(&rilp, ctx->password);
+	if (ctx->username[0] != '\0')
+		auth_type = RIL_AUTH_BOTH;
+	else
+		auth_type = RIL_AUTH_NONE;
+
+	sprintf(buf, "%d", auth_type);
+	parcel_w_string(&rilp, buf);
+	parcel_w_string(&rilp, ril_util_gprs_proto_to_ril_string(ctx->proto));
+
+	if (0 == g_ril_send(gcd->ril, RIL_REQUEST_SETUP_DATA_CALL, &rilp,
+						ril_setup_data_call_cb, cbd, g_free)) {
+		ofono_error("send RIL_REQUEST_SETUP_DATA_CALL failed when retry");
+		if (cb)
+			CALLBACK_WITH_FAILURE(cb, cbd->data);
+
+		g_free(cbd);
+	}
+
+	return FALSE;
+}
+
+static void set_internet_data_call_retry_number(
+	enum ofono_gprs_context_type type, struct gprs_context_data *gcd) {
+  // current set only internet data call request to retry
+  if (OFONO_GPRS_CONTEXT_TYPE_INTERNET == type)
+	gcd->active_internet_retries = NUM_INTERNET_ACTIVATION_RETIES;
+  else
+	gcd->active_internet_retries = 0;
+}
+
 static void ril_setup_data_call_cb(struct ril_msg *message, gpointer user_data)
 {
 	struct cb_data *cbd = user_data;
@@ -391,11 +553,27 @@ static void ril_setup_data_call_cb(struct ril_msg *message, gpointer user_data)
 				__func__, gcd->apn,
 				ril_pdp_fail_to_string(status));
 
-		set_context_disconnected(gcd);
-		goto error;
+		if (ril_is_permanent_failure(status) || ril_is_restart_radio(status)) {
+			set_context_disconnected(gcd);
+			goto error;
+		} else { // retry
+			if (--(gcd->active_internet_retries) > 0) {
+				gcd->retry_cbd = cb_data_new(cb, cbd->data, gc);
+				gcd->retry_ev_id =
+					g_timeout_add_seconds(
+						TIME_BETWEEN_ACT_RETRIES_S,
+						retry_activate, gcd->retry_cbd);
+
+				return;
+			} else {
+				ofono_error("%s: retry  data call limit hit", __func__);
+				set_context_disconnected(gcd);
+				goto error;
+			}
+		}
 	}
 
-	retry = parcel_r_int32(&rilp);          /* ignore */
+	retry = parcel_r_int32(&rilp);		  /* ignore */
 	cid = parcel_r_int32(&rilp);
 	active = parcel_r_int32(&rilp);
 	type = parcel_r_string(&rilp);
@@ -520,6 +698,9 @@ static void ril_setup_data_call_cb(struct ril_msg *message, gpointer user_data)
 				RIL_UNSOL_DATA_CALL_LIST_CHANGED,
 				ril_gprs_context_call_list_changed, gc);
 
+	// reset data call retry number in case data call changes
+	set_internet_data_call_retry_number(ofono_gprs_context_get_type(gc), gcd);
+
 	CALLBACK_WITH_SUCCESS(cb, cbd->data);
 	return;
 
@@ -535,14 +716,6 @@ error:
 	CALLBACK_WITH_FAILURE(cb, cbd->data);
 }
 
-#define DATA_PROFILE_DEFAULT_STR "0"
-#define DATA_PROFILE_TETHERED_STR "1"
-#define DATA_PROFILE_IMS_STR "2"
-#define DATA_PROFILE_FOTA_STR "3"
-#define DATA_PROFILE_CBS_STR "4"
-#define DATA_PROFILE_OEM_BASE_STR "1000"
-#define DATA_PROFILE_MTK_MMS_STR "1001"
-
 static void ril_gprs_context_activate_primary(struct ofono_gprs_context *gc,
 				const struct ofono_gprs_primary_context *ctx,
 				ofono_gprs_context_cb_t cb, void *data)
@@ -556,6 +729,11 @@ static void ril_gprs_context_activate_primary(struct ofono_gprs_context *gc,
 	int tech;
 	const char *profile;
 	int auth_type;
+
+	if (STATE_ENABLING == gcd->state) {
+		CALLBACK_WITH_SUCCESS(cb, data);
+		return;
+	}
 
 	tech = ofono_modem_get_integer(modem, "RilDataRadioTechnology");
 
@@ -626,11 +804,12 @@ static void ril_gprs_context_activate_primary(struct ofono_gprs_context *gc,
 				ril_util_gprs_proto_to_ril_string(ctx->proto));
 
 	if (g_ril_send(gcd->ril, RIL_REQUEST_SETUP_DATA_CALL, &rilp,
-				ril_setup_data_call_cb, cbd, g_free) > 0) {
+				   ril_setup_data_call_cb, cbd, g_free) > 0) {
 		gcd->apn = g_strdup(ctx->apn);
 		gcd->active_ctx_cid = ctx->cid;
 		gcd->state = STATE_ENABLING;
 
+		set_internet_data_call_retry_number(ofono_gprs_context_get_type(gc), gcd);
 		return;
 	}
 
@@ -754,13 +933,18 @@ static void ril_gprs_context_deactivate_primary(struct ofono_gprs_context *gc,
 
 	if (gcd->state == STATE_IDLE || gcd->state == STATE_DISABLING) {
 		/* nothing to do */
-
 		if (cb) {
 			CALLBACK_WITH_SUCCESS(cb, data);
-			g_free(cbd);
 		}
-
 		return;
+	}
+	// in case data call change retry
+	if (STATE_ENABLING == gcd->state) {
+		gcd->active_internet_retries = 0;
+		if (gcd->retry_ev_id > 0) {
+			g_source_remove(gcd->retry_ev_id);
+			g_free(gcd->retry_cbd);
+		}
 	}
 
 	cbd = cb_data_new(cb, data, gc);
