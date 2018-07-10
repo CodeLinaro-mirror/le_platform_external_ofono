@@ -488,6 +488,32 @@ static void set_online(struct ofono_modem *modem, ofono_bool_t new_online)
 	notify_online_watches(modem);
 }
 
+void ofono_modem_notify_resume_lpm(struct ofono_modem *modem)
+{
+	struct ofono_atom *atom =
+		 __ofono_modem_find_atom(modem, OFONO_ATOM_TYPE_RADIO_SETTINGS);
+
+	if (NULL == atom) {
+		return;
+	}
+
+	struct ofono_radio_settings *rs = __ofono_atom_get_data(atom);
+	ofono_radio_settings_screen_state(rs, TRUE);
+}
+
+void ofono_modem_notify_lpm(struct ofono_modem *modem)
+{
+	struct ofono_atom *atom =
+		 __ofono_modem_find_atom(modem, OFONO_ATOM_TYPE_RADIO_SETTINGS);
+
+	if (NULL == atom) {
+		return;
+	}
+
+	struct ofono_radio_settings *rs = __ofono_atom_get_data(atom);
+	ofono_radio_settings_screen_state(rs, FALSE);
+}
+
 static void modem_change_state(struct ofono_modem *modem,
 				enum modem_state new_state)
 {

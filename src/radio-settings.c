@@ -282,15 +282,17 @@ static void radio_fast_dormancy_set_callback(const struct ofono_error *error,
 		DBG("Error setting fast dormancy");
 
 		rs->fast_dormancy_pending = rs->fast_dormancy;
-
-		reply = __ofono_error_failed(rs->pending);
-		__ofono_dbus_pending_reply(&rs->pending, reply);
-
+		if (rs->pending) {
+			reply = __ofono_error_failed(rs->pending);
+			__ofono_dbus_pending_reply(&rs->pending, reply);
+		}
 		return;
 	}
 
-	reply = dbus_message_new_method_return(rs->pending);
-	__ofono_dbus_pending_reply(&rs->pending, reply);
+	if (rs->pending) {
+		reply = dbus_message_new_method_return(rs->pending);
+		__ofono_dbus_pending_reply(&rs->pending, reply);
+	}
 
 	radio_set_fast_dormancy(rs, rs->fast_dormancy_pending);
 }
@@ -670,6 +672,18 @@ static DBusMessage *radio_set_property(DBusConnection *conn, DBusMessage *msg,
 	}
 
 	return __ofono_error_invalid_args(msg);
+}
+
+void ofono_radio_settings_screen_state(struct ofono_radio_settings *rs,
+				       gboolean value)
+{
+	DBG("screen state setting %d", (int)value);
+	if (rs->driver->set_screen_state == NULL)
+		return;
+
+	rs->driver->set_screen_state(rs, value);
+
+	return NULL;
 }
 
 static const GDBusMethodTable radio_methods[] = {

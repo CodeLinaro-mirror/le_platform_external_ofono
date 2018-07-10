@@ -121,6 +121,9 @@ void ofono_modem_driver_unregister(const struct ofono_modem_driver *);
 struct ofono_modem *ofono_modem_find(ofono_modem_compare_cb_t func,
 					void *user_data);
 
+void ofono_modem_notify_lpm(struct ofono_modem *modem);
+void ofono_modem_notify_resume_lpm(struct ofono_modem *modem);
+
 #ifdef __cplusplus
 }
 #endif

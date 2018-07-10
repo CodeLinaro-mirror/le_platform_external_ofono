@@ -37,6 +37,8 @@
 #include <ofono/modem.h>
 #include <ofono/log.h>
 
+#include "low_power_modem_handler.h"
+
 static GSList *modem_list;
 
 static int create_rilmodem(const char *ril_type, int slot)
@@ -84,6 +86,37 @@ static int create_rilmodem(const char *ril_type, int slot)
 	return 0;
 }
 
+static void enter_lpm()
+{
+	DBG("Set modem to LPM");
+	const char *ril_type = getenv("OFONO_RIL_DEVICE");
+	GSList *list;
+
+	if (ril_type == NULL)
+		return;
+
+
+	for (list = modem_list; list; list = list->next) {
+		struct ofono_modem *modem = list->data;
+		ofono_modem_notify_lpm(modem);
+	}
+}
+
+static void resume_lpm()
+{
+	DBG("Resume modem from LPM");
+	const char *ril_type = getenv("OFONO_RIL_DEVICE");
+	GSList *list;
+
+	if (ril_type == NULL)
+		return;
+
+	for (list = modem_list; list; list = list->next) {
+		struct ofono_modem *modem = list->data;
+		ofono_modem_notify_resume_lpm(modem);
+	}
+}
+
 static int detect_init(void)
 {
 	const char *ril_type;
@@ -112,12 +145,18 @@ static int detect_init(void)
 	for (i = 0; i < num_slots; ++i)
 		create_rilmodem(ril_type, i);
 
+	lpm_udev_init();
+	subscribe_lpm_related_event(enter_lpm, TRUE);
+	subscribe_lpm_related_event(resume_lpm, FALSE);
+
 	return 0;
 }
 
 static void detect_exit(void)
 {
 	GSList *list;
+
+	lpm_udev_exit();
 
 	for (list = modem_list; list; list = list->next) {
 		struct ofono_modem *modem = list->data;

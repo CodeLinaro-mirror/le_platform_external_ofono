@@ -120,6 +120,8 @@ builtin_sources += $(gril_sources)
 
 builtin_modules += rildev
 builtin_sources += plugins/rildev.c
+builtin_sources += plugins/low_power_modem_handler.h
+builtin_sources += plugins/low_power_modem_handler.c
 
 builtin_modules += ril
 builtin_sources += plugins/ril.c plugins/ril.h

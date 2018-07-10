@@ -27,6 +27,7 @@ extern "C" {
 #endif
 
 #include <ofono/types.h>
+#include <glib.h>
 
 enum ofono_radio_access_mode {
 	OFONO_RADIO_ACCESS_MODE_ANY	= 0x0,
@@ -112,6 +113,8 @@ struct ofono_radio_settings_driver {
 				ofono_bool_t enable,
 				ofono_radio_settings_fast_dormancy_set_cb_t,
 				void *data);
+	void (*set_screen_state)(struct ofono_radio_settings *rs,
+				 ofono_bool_t enable);
 	void (*query_available_rats)(struct ofono_radio_settings *rs,
 			ofono_radio_settings_available_rats_query_cb_t cb,
 			void *data);
@@ -132,7 +135,8 @@ void ofono_radio_settings_remove(struct ofono_radio_settings *rs);
 
 void ofono_radio_settings_set_data(struct ofono_radio_settings *rs, void *data);
 void *ofono_radio_settings_get_data(struct ofono_radio_settings *rs);
-
+void ofono_radio_settings_screen_state(struct ofono_radio_settings *rs,
+                                       gboolean value);
 struct ofono_modem *ofono_radio_settings_get_modem(
 					struct ofono_radio_settings *rs);
 

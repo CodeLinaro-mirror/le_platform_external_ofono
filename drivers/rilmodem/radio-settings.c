@@ -265,6 +265,26 @@ static void ril_display_state_cb(struct ril_msg *message, gpointer user_data)
 	}
 }
 
+static void ril_set_screen_state(struct ofono_radio_settings *rs,
+                                 ofono_bool_t enable)
+{
+	struct radio_data *rd = ofono_radio_settings_get_data(rs);
+	struct parcel rilp;
+
+	parcel_init(&rilp);
+	parcel_w_int32(&rilp, 1);   /* Number of params */
+	parcel_w_int32(&rilp, enable);
+
+	g_ril_append_print_buf(rd->ril, "(%d)", enable);
+
+	rd->pending_fd = enable;
+
+	if (0 == g_ril_send(rd->ril, RIL_REQUEST_SCREEN_STATE, &rilp,
+			    NULL, NULL, g_free) > 0) {
+		DBG("Fail to send RIL_REQUEST_SCREEN_STATE");
+    }
+}
+
 static void ril_set_fast_dormancy(struct ofono_radio_settings *rs,
 				ofono_bool_t enable,
 				ofono_radio_settings_fast_dormancy_set_cb_t cb,
@@ -462,6 +482,7 @@ static struct ofono_radio_settings_driver driver = {
 	.set_band		= ril_set_band,
 	.query_fast_dormancy	= ril_query_fast_dormancy,
 	.set_fast_dormancy	= ril_set_fast_dormancy,
+    .set_screen_state = ril_set_screen_state,
 	.query_available_rats	= ril_query_available_rats
 };
 
