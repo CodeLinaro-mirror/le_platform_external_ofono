@@ -239,6 +239,8 @@ builtin_sources += $(qmi_sources) \
 builtin_modules += gobi
 builtin_sources += plugins/gobi.c
 
+endif
+if QTIMODEM
 builtin_modules += qtimodem
 builtin_sources += drivers/qtimodem/qtimodem.h \
                         drivers/qtimodem/qtimodem.c \
@@ -252,6 +254,7 @@ builtin_modules += qti
 builtin_sources += plugins/qti.c
 
 endif
+
 
 if ATMODEM
 builtin_modules += atmodem
