@@ -51,6 +51,7 @@
 #define OFONO_API_SUBJECT_TO_CHANGE
 #include <ofono/plugin.h>
 #include <ofono/modem.h>
+#include <ofono/dbus.h>
 #include <ofono/log.h>
 
 #include "low_power_modem_handler.h"
